@@ -78,34 +78,58 @@ def _status(row) -> str:
     return "pass"
 
 
-def run_triage(pose_file, pdb_id: str, chain: str):
+def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: str, manual_lys: str):
     if pose_file is None:
         return "Drop a pose-viewer file first.", None, None, None
-    pdb_id = (pdb_id or "").strip().lower()
-    chain = (chain or "").strip().upper() or None
-    if not pdb_id:
-        return "PDB ID is required so KLIFS can identify the residues.", None, None, None
 
     path = Path(pose_file.name if hasattr(pose_file, "name") else pose_file)
+    pdb_id = (pdb_id or "").strip().lower()
+    chain = (chain or "").strip().upper() or None
 
-    try:
-        mapping = fetch_from_api(pdb_id, chain)
-    except Exception as exc:
-        return f"KLIFS lookup failed: {exc}", None, None, None
+    pocket = None
+    source = "manual / no KLIFS"
 
-    pocket = PocketResidues(
-        hinge=tuple(mapping.residue_numbers("hinge")),
-        gatekeeper=(mapping.residue_numbers("gatekeeper") or [None])[0],
-        beta3_lysine=(mapping.residue_numbers("beta3_lysine") or [None])[0],
-        dfg=tuple(mapping.residue_numbers("dfg")),
-    )
+    # Try KLIFS if PDB ID given
+    if pdb_id:
+        try:
+            mapping = fetch_from_api(pdb_id, chain)
+            pocket = PocketResidues(
+                hinge=tuple(mapping.residue_numbers("hinge")),
+                gatekeeper=(mapping.residue_numbers("gatekeeper") or [None])[0],
+                beta3_lysine=(mapping.residue_numbers("beta3_lysine") or [None])[0],
+                dfg=tuple(mapping.residue_numbers("dfg")),
+            )
+            source = f"KLIFS {pdb_id.upper()}"
+        except Exception as exc:
+            return f"KLIFS lookup failed: {exc}", None, None, None
+
+    # Manual override or fallback
+    if pocket is None:
+        try:
+            hinge = tuple(int(x) for x in (manual_hinge or "").replace(",", " ").split() if x.strip())
+            lys = int(manual_lys) if (manual_lys or "").strip() else None
+            pocket = PocketResidues(
+                hinge=hinge,
+                gatekeeper=None,
+                beta3_lysine=lys,
+                dfg=(),
+            )
+            source = "manual residue numbers"
+        except ValueError:
+            pocket = PocketResidues(hinge=(), gatekeeper=None, beta3_lysine=None, dfg=())
+            source = "no residue labels (clash + contacts only)"
 
     residues = extract_receptor_residues(path)
+    if residues is None and protein_file is not None:
+        # Try the protein file if provided
+        prot_path = Path(protein_file.name if hasattr(protein_file, "name") else protein_file)
+        residues = extract_receptor_residues(prot_path)
+
     if residues is None:
         return (
-            f"KLIFS mapping obtained (hinge={pocket.hinge}, "
-            f"β3-Lys={pocket.beta3_lysine}, GK={pocket.gatekeeper}).\n"
-            "Could not extract receptor residue numbers from this file format."
+            f"Mapping source: {source}\n"
+            "Could not extract receptor residue numbers from the pose file.\n"
+            "Upload the protein file used for docking or use a .maegz pose file."
         ), None, None, None
 
     try:
@@ -128,8 +152,9 @@ def run_triage(pose_file, pdb_id: str, chain: str):
     score_txt = f"{scores.min():.1f} to {scores.max():.1f}" if len(scores) else "n/a"
 
     summary = (
-        f"{n} compounds for {pdb_id.upper()} chain {chain or 'auto'}\n"
-        f"Hinge: {pocket.hinge} | β3-Lysine: {pocket.beta3_lysine} | Gatekeeper: {pocket.gatekeeper}\n\n"
+        f"{n} compounds\n"
+        f"Mapping: {source}\n"
+        f"Hinge: {pocket.hinge or 'not set'} | β3-Lysine: {pocket.beta3_lysine or 'not set'}\n\n"
         f"Pass: {n_pass}   Warn: {n_warn}   Reject: {n_reject}\n"
         f"Docking score range: {score_txt}"
     )
@@ -154,10 +179,14 @@ def agent_reply(question: str, df: pd.DataFrame):
         return "Ask a question about the compounds."
 
     if "beta" in q or "lys" in q or "lysine" in q:
+        if "beta3_lys_contact" not in df.columns:
+            return "β3-lysine contact was not computed (no residue number given)."
         hits = df[df["beta3_lys_contact"] == True]
         return f"{len(hits)} compounds contact the β3-lysine.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
 
     if "hinge" in q:
+        if "hinge_contact" not in df.columns:
+            return "Hinge contact was not computed (no residue numbers given)."
         hits = df[df["hinge_contact"] == True]
         return f"{len(hits)} compounds contact the hinge.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
 
@@ -179,19 +208,26 @@ def agent_reply(question: str, df: pd.DataFrame):
 def build_ui():
     with gr.Blocks(title="Kinase pose triage") as demo:
         gr.Markdown("# Kinase pose triage")
-        gr.Markdown("Drop a Glide pose-viewer file. Everything runs on this computer — no data leaves the machine.")
+        gr.Markdown(
+            "Drop a Glide pose-viewer file. Everything runs on this computer — no data leaves the machine.\n\n"
+            "**PDB ID is optional.** If you docked against a homology model or Chimera structure, "
+            "leave the PDB ID blank and either upload the protein file or type the key residue numbers."
+        )
 
         state = gr.State()
 
         with gr.Row():
             with gr.Column(scale=1):
-                pose_file = gr.File(label="Pose-viewer file", file_types=[".sdf", ".sdfgz", ".maegz", ".mae"])
-                pdb_id = gr.Textbox(label="Receptor PDB ID", placeholder="e.g. 6F7B")
+                pose_file = gr.File(label="Pose-viewer file (.maegz preferred)", file_types=[".sdf", ".sdfgz", ".maegz", ".mae"])
+                protein_file = gr.File(label="Protein file used for docking (optional)", file_types=[".pdb", ".mae", ".maegz"])
+                pdb_id = gr.Textbox(label="Receptor PDB ID (optional)", placeholder="e.g. 6F7B — leave blank for homology models")
                 chain = gr.Textbox(label="Chain", value="A")
+                manual_hinge = gr.Textbox(label="Hinge residues (optional, space or comma separated)", placeholder="e.g. 867 868 869")
+                manual_lys = gr.Textbox(label="β3-Lysine residue number (optional)", placeholder="e.g. 821")
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
-                summary = gr.Textbox(label="Summary", lines=6)
+                summary = gr.Textbox(label="Summary", lines=7)
                 plot = gr.Plot(label="Score distribution")
                 table = gr.Dataframe(label="Compounds")
 
@@ -202,7 +238,7 @@ def build_ui():
 
         run_btn.click(
             run_triage,
-            inputs=[pose_file, pdb_id, chain],
+            inputs=[pose_file, pdb_id, chain, protein_file, manual_hinge, manual_lys],
             outputs=[summary, table, plot, state],
         )
         ask_btn.click(
