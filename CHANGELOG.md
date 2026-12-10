@@ -6,9 +6,12 @@ This release is mostly a correction. Three claims in 1.0 did not survive
 recomputation and are withdrawn below, with the reason each one failed. The
 capability that replaces them is better evidenced than what it replaced.
 
-Benchmarking referred to below was done on an internal dataset that is not
-distributed with this repository. The crystal-structure calibration is public
-and fully reproducible here.
+Benchmarking referred to below was done against an unpublished structural and
+docking dataset on a kinase with no experimental structure, held back pending
+publication and not distributed here. It is named rather than omitted: it is
+what forced all three withdrawals. The crystal-structure calibration is public
+and fully reproducible from this repository. See "How this was validated" in
+the README.
 
 ### Withdrawn
 

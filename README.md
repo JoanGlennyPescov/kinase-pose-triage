@@ -15,6 +15,18 @@ python src/pose_table.py poses_pv.sdfgz \
 
 Kinases only. Reads `.sdfgz` and `.maegz` directly. No Schrodinger licence, no Maestro, no GPU.
 
+## How this was validated
+
+Two sources of evidence, one public and one not.
+
+**Public.** Six kinase crystal structures, included here with their measured values and wired into the test suite. This is what calibrates the clash threshold, and anyone can rerun it from the PDB entries.
+
+**Private.** The rules were developed and stress-tested against an unpublished structural and docking dataset on a kinase with no experimental structure: roughly 1,900 docked poses across more than a dozen MD-derived receptor conformations, expert visual triage of the resulting poses, and a set of 200 ns molecular-dynamics trajectories. That work is held back pending publication and is not distributed here, nor is any compound, receptor or per-frame result from it.
+
+Most of what this package gets right came from that second dataset, including the receptor-conformation finding and three claims it forced the removal of. The table in [What is actually validated](#what-is-actually-validated) marks every row by which source it rests on, so nothing here claims more reproducibility than it has.
+
+None of that limits the tool. It takes a docking file and needs nothing from the dataset it was built against.
+
 ## What it is not
 
 It does not rank compounds for you, and it does not emit a composite score. Nothing tested so far predicts molecular-dynamics stability, and collapsing the columns into one number would assert a weighting nobody has validated. You sort by what you care about.
@@ -130,7 +142,7 @@ The `ehbond` result is the best single-column separation found so far and it sti
 
 "Unsupported" on the last row is deliberate and is not the same as disproven. A handful of trajectories cannot distinguish no signal from a signal too weak to see.
 
-Only the crystal-structure row is reproducible from this repository. The internal benchmark is unpublished work on a target with no experimental structure and is not included; those rows record what has been measured, not what you can rerun here.
+Only the crystal-structure row is reproducible from this repository. The rows marked internal record measurements made against the private dataset described in [How this was validated](#how-this-was-validated): they are what has been measured, not what you can rerun here. They are listed rather than omitted because a claim with its evidence named and withheld is more useful than a claim with no evidence mentioned at all, and because two of them are negative results that a user should know about before trusting a column.
 
 ## Known gaps
 
