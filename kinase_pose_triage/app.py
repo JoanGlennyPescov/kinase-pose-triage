@@ -6,10 +6,48 @@ Run with:
 
 from __future__ import annotations
 
+import gzip
+import re
+from pathlib import Path
+
 import gradio as gr
+import pandas as pd
 
 from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError
-from kinase_pose_triage.pose_table import PocketResidues
+from kinase_pose_triage.pose_table import PocketResidues, build
+
+
+def extract_receptor_residues(path: Path) -> list[int] | None:
+    """Pull one residue number per heavy atom from a Maestro .maegz receptor."""
+    opener = gzip.open if path.suffix == ".gz" or path.name.endswith(".maegz") else open
+    try:
+        with opener(path, "rt", errors="replace") as f:
+            text = f.read()
+    except Exception:
+        return None
+
+    m = re.search(r"m_atom\[\d+\] \{([^}]+)\}", text)
+    if not m:
+        return None
+    block = m.group(1)
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    data_start = None
+    for i, ln in enumerate(lines):
+        if ln == ":::":
+            data_start = i + 1
+            break
+    if data_start is None:
+        return None
+
+    residues = []
+    for ln in lines[data_start:]:
+        parts = ln.split()
+        if len(parts) > 5:
+            try:
+                residues.append(int(parts[5]))
+            except ValueError:
+                continue
+    return residues or None
 
 
 def lookup_klifs(pdb_id: str, chain: str) -> str:
@@ -42,13 +80,15 @@ def lookup_klifs(pdb_id: str, chain: str) -> str:
 
 
 def run_triage(pose_file, pdb_id: str, chain: str):
-    """Run the existing triage using KLIFS-derived residues."""
+    """Run triage using KLIFS residues + receptor extracted from the pose file."""
     if pose_file is None:
         return "Drop a pose-viewer file first.", None
     pdb_id = (pdb_id or "").strip().lower()
     chain = (chain or "").strip().upper() or None
     if not pdb_id:
         return "PDB ID is required so KLIFS can identify the residues.", None
+
+    path = Path(pose_file.name if hasattr(pose_file, "name") else pose_file)
 
     try:
         mapping = fetch_from_api(pdb_id, chain)
@@ -62,25 +102,37 @@ def run_triage(pose_file, pdb_id: str, chain: str):
         dfg=tuple(mapping.residue_numbers("dfg")),
     )
 
+    residues = extract_receptor_residues(path)
+    if residues is None:
+        return (
+            f"KLIFS mapping obtained (hinge={pocket.hinge}, "
+            f"β3-Lys={pocket.beta3_lysine}, GK={pocket.gatekeeper}).\n"
+            "Could not extract receptor residue numbers from this file format."
+        ), None
+
+    try:
+        rows = build(path, pocket, residues)
+    except Exception as exc:
+        return f"Triage failed: {exc}", None
+
+    if not rows:
+        return "No compounds found in the file.", None
+
+    df = pd.DataFrame([r.__dict__ for r in rows])
     summary = (
-        f"KLIFS mapping obtained for {pdb_id.upper()} chain {chain or 'auto'}.\n"
-        f"Hinge: {pocket.hinge}\n"
-        f"β3-Lysine: {pocket.beta3_lysine}\n"
-        f"Gatekeeper: {pocket.gatekeeper}\n"
-        f"DFG: {pocket.dfg}\n\n"
-        "Note: full triage still needs the receptor residue-number list "
-        "(one number per heavy atom). That extraction from the pose-viewer "
-        "file is the next piece to wire."
+        f"{len(rows)} compounds triaged for {pdb_id.upper()} chain {chain or 'auto'}.\n"
+        f"Hinge: {pocket.hinge} | β3-Lysine: {pocket.beta3_lysine} | "
+        f"Gatekeeper: {pocket.gatekeeper}"
     )
-    return summary, None
+    return summary, df
 
 
 def build_ui():
     with gr.Blocks(title="Kinase pose triage") as demo:
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
-            "Drop a Glide pose-viewer file. Residue numbers for the hinge, "
-            "β3-lysine and gatekeeper are looked up from KLIFS."
+            "Drop a Glide pose-viewer file (.maegz preferred). "
+            "Residue numbers for the hinge, β3-lysine and gatekeeper are looked up from KLIFS."
         )
 
         with gr.Row():
@@ -89,13 +141,13 @@ def build_ui():
                     label="Pose-viewer file (.sdf / .sdfgz / .maegz)",
                     file_types=[".sdf", ".sdfgz", ".maegz", ".mae"],
                 )
-                pdb_id = gr.Textbox(label="Receptor PDB ID", placeholder="e.g. 2A4L")
+                pdb_id = gr.Textbox(label="Receptor PDB ID", placeholder="e.g. 6F7B")
                 chain = gr.Textbox(label="Chain", placeholder="A", value="A")
                 lookup_btn = gr.Button("Look up KLIFS residues")
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
-                status = gr.Textbox(label="Status / KLIFS mapping", lines=12)
+                status = gr.Textbox(label="Status", lines=8)
                 table = gr.Dataframe(label="Compound table")
 
         lookup_btn.click(
