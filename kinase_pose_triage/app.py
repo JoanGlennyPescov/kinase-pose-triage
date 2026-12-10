@@ -7,17 +7,75 @@ Run with:
 from __future__ import annotations
 
 import gzip
+import json
 import re
 import tempfile
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 import gradio as gr
 import pandas as pd
 import matplotlib.pyplot as plt
 from rdkit import Chem
 
-from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError
+from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError, BETA3_LYSINE, GATEKEEPER, HINGE, DFG
 from kinase_pose_triage.pose_table import PocketResidues, build
+
+KLIFS_API = "https://klifs.net/api_v2"
+
+
+def lookup_kinase_name(name: str) -> str:
+    """Look up a kinase by name/gene in KLIFS and return pocket landmark info."""
+    name = (name or "").strip().upper()
+    if not name:
+        return "Enter a kinase name (e.g. BUB1B or EGFR)."
+    try:
+        req = Request(f"{KLIFS_API}/kinase_names", headers={"Accept": "application/json"})
+        with urlopen(req, timeout=20) as r:
+            kinases = json.loads(r.read().decode())
+    except Exception as exc:
+        return f"Could not reach KLIFS: {exc}"
+
+    matches = [
+        k for k in kinases
+        if name in str(k.get("name", "")).upper()
+        or name in str(k.get("gene_name", "")).upper()
+    ]
+    if not matches:
+        return f"No kinase named '{name}' found in KLIFS."
+
+    # Prefer human
+    human = [k for k in matches if str(k.get("species", "")).lower() == "human"]
+    chosen = human[0] if human else matches[0]
+
+    try:
+        req2 = Request(
+            f"{KLIFS_API}/kinase_information?kinase_ID={chosen['kinase_ID']}",
+            headers={"Accept": "application/json"},
+        )
+        with urlopen(req2, timeout=15) as r:
+            info = json.loads(r.read().decode())
+        pocket = info[0].get("pocket", "") if info else ""
+    except Exception:
+        pocket = ""
+
+    lines = [
+        f"{chosen.get('full_name') or chosen.get('name')} ({chosen.get('species')})",
+        f"Gene: {chosen.get('gene_name')} | KLIFS name: {chosen.get('name')}",
+        f"Kinase ID: {chosen.get('kinase_ID')}",
+    ]
+    if len(pocket) == 85:
+        lines.append("")
+        lines.append(f"β3-Lysine (pos 17): {pocket[16]}")
+        lines.append(f"Gatekeeper (pos 45): {pocket[44]}")
+        lines.append(f"Hinge (pos 46-48): {pocket[45:48]}")
+        lines.append(f"DFG (pos 81-83): {pocket[80:83]}")
+        lines.append("")
+        lines.append("These are the amino acids at the standard KLIFS positions.")
+        lines.append("To use them on your structure, align your sequence to this pocket or type the residue numbers manually.")
+    else:
+        lines.append("Pocket sequence not available for this entry.")
+    return "\n".join(lines)
 
 
 def extract_receptor_residues(path: Path) -> list[int] | None:
@@ -89,7 +147,6 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
     pocket = None
     source = "manual / no KLIFS"
 
-    # Try KLIFS if PDB ID given
     if pdb_id:
         try:
             mapping = fetch_from_api(pdb_id, chain)
@@ -103,7 +160,6 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
         except Exception as exc:
             return f"KLIFS lookup failed: {exc}", None, None, None
 
-    # Manual override or fallback
     if pocket is None:
         try:
             hinge = tuple(int(x) for x in (manual_hinge or "").replace(",", " ").split() if x.strip())
@@ -121,7 +177,6 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
 
     residues = extract_receptor_residues(path)
     if residues is None and protein_file is not None:
-        # Try the protein file if provided
         prot_path = Path(protein_file.name if hasattr(protein_file, "name") else protein_file)
         residues = extract_receptor_residues(prot_path)
 
@@ -210,8 +265,8 @@ def build_ui():
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
             "Drop a Glide pose-viewer file. Everything runs on this computer — no data leaves the machine.\n\n"
-            "**PDB ID is optional.** If you docked against a homology model or Chimera structure, "
-            "leave the PDB ID blank and either upload the protein file or type the key residue numbers."
+            "**PDB ID is optional.** For kinases without a crystal structure (e.g. BUB1B), "
+            "enter the kinase name to see the KLIFS gatekeeper / hinge / lysine residues."
         )
 
         state = gr.State()
@@ -220,9 +275,12 @@ def build_ui():
             with gr.Column(scale=1):
                 pose_file = gr.File(label="Pose-viewer file (.maegz preferred)", file_types=[".sdf", ".sdfgz", ".maegz", ".mae"])
                 protein_file = gr.File(label="Protein file used for docking (optional)", file_types=[".pdb", ".mae", ".maegz"])
-                pdb_id = gr.Textbox(label="Receptor PDB ID (optional)", placeholder="e.g. 6F7B — leave blank for homology models")
+                kinase_name = gr.Textbox(label="Kinase name (optional)", placeholder="e.g. BUB1B or EGFR")
+                lookup_kinase_btn = gr.Button("Look up in KLIFS")
+                kinase_info = gr.Textbox(label="KLIFS info", lines=8)
+                pdb_id = gr.Textbox(label="Receptor PDB ID (optional)", placeholder="e.g. 6F7B")
                 chain = gr.Textbox(label="Chain", value="A")
-                manual_hinge = gr.Textbox(label="Hinge residues (optional, space or comma separated)", placeholder="e.g. 867 868 869")
+                manual_hinge = gr.Textbox(label="Hinge residues (optional)", placeholder="e.g. 867 868 869")
                 manual_lys = gr.Textbox(label="β3-Lysine residue number (optional)", placeholder="e.g. 821")
                 run_btn = gr.Button("Run triage", variant="primary")
 
@@ -236,6 +294,7 @@ def build_ui():
                 ask_btn = gr.Button("Ask")
                 answer = gr.Textbox(label="Answer", lines=8)
 
+        lookup_kinase_btn.click(lookup_kinase_name, inputs=kinase_name, outputs=kinase_info)
         run_btn.click(
             run_triage,
             inputs=[pose_file, pdb_id, chain, protein_file, manual_hinge, manual_lys],
