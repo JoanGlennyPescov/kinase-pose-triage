@@ -1,0 +1,22 @@
+#
+# Crystal-pose retention set. Each row is an experimentally determined ligand
+# in its own structure. The clash rule must KEEP every one of them: any
+# rejection here is a false positive against hard experimental evidence.
+#
+# worst_overlap_A is the largest heavy-atom van der Waals overlap between the
+# co-crystallised ligand and the protein (chain A, altloc A, waters and other
+# heteroatoms excluded), with N/O to N/O pairs excluded as hydrogen bonds.
+# Measured with crystal_reference.py in this repository.
+#
+# Range across the set: 0.06 to 0.37 A, median 0.16. No structure has a single
+# atom pair above 0.40 A. The band holds from 0.98 to 2.00 A resolution and
+# from 20 to 48 ligand heavy atoms, so it is neither a resolution artefact nor
+# a ligand-size artefact.
+#
+pdb_id,kinase,group,resolution_A,ligand,ligand_heavy_atoms,worst_overlap_A,atoms_over_0.40,atoms_over_0.60
+9SIX,CK1d,CK1,1.23,A1JOB,27,0.06,0,0
+6F7B,BUB1,Other,2.00,CVQ,39,0.12,0,0
+3PA3,CHK1,CAMK,1.40,C70,26,0.14,0,0
+8A27,EGFR,TK,1.07,KY9,48,0.17,0,0
+6Q4G,CDK2,CMGC,0.98,HJK,20,0.37,0,0
+4KWP,CK2a1,Other,1.25,EXX,21,0.37,0,0

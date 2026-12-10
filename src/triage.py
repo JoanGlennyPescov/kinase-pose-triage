@@ -1,57 +1,62 @@
-"""Triage kinase docking poses: rank by score, then flag those that cannot bind.
+"""Flag docking poses that cannot be physically real.
 
-Hand it a docking output and it returns which compounds are worth an MD run,
-with a measured reason for each. Every number is read or computed from the pose
-file; nothing is inferred.
+See pose_table.py for the main output of this package. This module holds the
+clash rule that decides whether a pose is possible at all.
 
-Two signals can reject a pose, one only warns.
+THE CLASH RULE  (computed from coordinates)
+    Van der Waals overlap between heavy atoms, not raw distance. Any ligand to
+    receptor pair more than CLASH_OVERLAP inside the sum of their Bondi radii,
+    excluding N/O to N/O pairs, which are hydrogen bonds rather than clashes.
+    A flat distance cutoff cannot work: a ligand N 2.69 A from a carbon is
+    0.56 A inside vdW and occurs in experimentally validated poses, while a
+    nitrogen 1.48 A from a carbon is 1.77 A inside and is a covalent bond.
 
-1. Steric clash  (computed from coordinates)
-   Van der Waals overlap, not raw distance. Any ligand-receptor heavy-atom pair
-   more than CLASH_OVERLAP inside the sum of their Bondi radii, excluding N/O
-   to N/O pairs, which are hydrogen bonds rather than clashes. A flat distance
-   cutoff cannot work: a ligand N 2.69 A from a carbon is 0.56 A inside vdW and
-   occurs in experimentally validated poses, while a nitrogen 1.48 A from a
-   carbon is 1.77 A inside and is a covalent bond length.
+    Heavy atoms only. Including hydrogens flagged more than half of a test
+    set, nearly all of them hydrogen bonds counted as clashes. Receptor
+    hydrogen positions are also largely a product of structure preparation
+    rather than measurement.
 
-2. Ligand internal strain  (engine-specific, NOT VALIDATED)
-   Read from r_i_glide_einternal where Glide wrote it. This rule currently does
-   all of the rejecting on standard grids and none of it on softened ones, and
-   its threshold rests on a small number of compounds. An MMFF energy
-   difference does NOT reproduce it (Spearman 0.35-0.44 over 400 poses, with
-   4-6 of 40 flagged poses in common across every minimisation variant tried),
-   so the threshold cannot be transferred to another engine and at least one of
-   the two metrics is not measuring real strain. Treat accordingly.
+    The threshold is calibrated on six kinase crystal structures across five
+    groups, where experimentally determined poses sit between 0.06 and 0.37 A
+    with no atom pair above 0.40. See benchmark/crystal_reference.csv and the
+    regression test in tests/.
 
-3. Aromatic facing at the hinge  (warns only)
-   The fraction of hinge contacts made by ring atoms rather than polar atoms.
-   The hinge is largely hydrophobic and the conserved backbone contacts across
-   the kinome are with ring systems, so a pose presenting only polar atoms
-   there has its rings pointed at solvent. This never rejects: a compound with
-   a stable MD trajectory was measured at 13%, in the bottom 5% of its library.
+RECEPTOR CONFORMATION DOMINATES
+    The threshold is valid on a crystal structure or a close homology model.
+    It is not valid on an arbitrary MD snapshot. Benchmarking on an internal
+    dataset found frame-to-frame variation within a single model wider than
+    the gap between a crystal structure and a homology model: on the worst
+    conformations this threshold flags most of a library and describes the
+    receptor rather than the poses. Call receptor_quality.assess on the whole
+    run before reading any verdict.
 
-Hinge positions come from the KLIFS 85-position pocket numbering (positions
-46-48), mapped onto whatever receptor is supplied. No residue numbers are
-hardcoded; pass them via `hinge_residues`.
+REPORTED BUT NOT USED TO REJECT
+    Ligand internal strain, read from r_i_glide_einternal. It correlates with
+    nothing tested, and an MMFF energy difference does not reproduce it across
+    every minimisation variant tried, so at least one of the two is not
+    measuring real strain.
 
-Deliberately NOT used:
+    Hinge aromatic fraction. Meaningful only on unconstrained runs; see below.
 
-- Any b_glide_conssat_* flag. These record docking constraints imposed by the
-  person who ran the docking. Where a hinge hydrogen-bond constraint was used,
-  the flag is True on essentially every pose and carries no information.
-  Check for it before trusting any hinge-contact feature.
-- The hinge hydrogen-bond distance, for the same reason.
-- Any predicted-activity columns a library may carry.
+DELIBERATELY NOT USED
+    Any b_glide_conssat_* flag, and the hinge hydrogen-bond distance. These
+    record constraints imposed by whoever ran the docking. Where a hinge
+    constraint was used the flag is true on essentially every pose, so every
+    hinge feature carries no information. Detect it before trusting one.
 
-Known limits, stated so they are not overclaimed:
+    Grid softening as a geometric signal. A softened and a standard run on the
+    same receptor give near-identical medians; softening shows in the tail,
+    not the centre. It is still detected, because softened and standard scores
+    are not comparable, which is a scoring matter rather than a geometric one.
 
-- Thresholds are percentile-based WITHIN one pose file. Absolute contact counts
-  are not comparable across receptor conformations or across grids built with
-  different van der Waals scaling.
-- This does not predict MD stability, and the evidence suggests static pose
-  geometry may be insufficient for that: two near-identical chemotypes with
-  similar contact maps can differ entirely in whether the ligand stays bound,
-  with the difference appearing only over hundreds of nanoseconds.
+NOT ESTABLISHED
+    That any of this predicts molecular-dynamics stability. A small set of
+    compounds scored blind before their 200 ns trajectories were read showed
+    overlap correlating in the wrong direction. Unsupported rather than
+    disproven: a handful of points cannot separate no signal from a weak one.
+
+Hinge positions come from KLIFS 85-position pocket numbering (positions 46-48),
+mapped onto whatever receptor is supplied. No residue numbers are hardcoded.
 """
 
 from __future__ import annotations
@@ -67,7 +72,7 @@ from contacts import receptor_atoms, ligand_atoms
 
 # A receptor-scale entry is a complex (receptor + ligand) written into the pose
 # stream, not a pose. Scoring one yields a meaningless 0.00 A "contact".
-RULESET_VERSION = "0.1.0"
+RULESET_VERSION = "1.1.0"
 
 MAX_POSE_ATOMS = 300
 
@@ -78,12 +83,24 @@ CLASH_SEVERE = 2.90
 # Bondi van der Waals radii (A). A clash is judged by how far inside the sum of
 # radii a pair sits, not by a flat distance: N..C at 2.69 is 0.56 A inside and
 # occurs in validated poses, while C..C at 2.36 is 1.04 A inside and cannot.
-VDW_RADII = {1: 1.20, 6: 1.70, 7: 1.55, 8: 1.52, 9: 1.47, 15: 1.80, 16: 1.80, 17: 1.75, 35: 1.85}
+VDW_RADII = {1: 1.20, 6: 1.70, 7: 1.55, 8: 1.52, 9: 1.47, 15: 1.80, 16: 1.80, 17: 1.75, 35: 1.85, 53: 1.98}
+
+# Calibrated on six kinase crystal structures: real poses span 0.06 to 0.37 A
+# with nothing above 0.40, so this keeps every experimentally determined pose
+# in the reference set. Valid for crystal structures and close homology models.
+# On a poorly formed receptor conformation it flags most of the library and
+# says more about the receptor than the poses; check receptor_quality first.
 CLASH_OVERLAP = 0.80
 
+# Largest overlap observed in the crystal reference set.
+CRYSTAL_MAX_OVERLAP = 0.37
+
 # Grids built with a van der Waals scaling factor let ligand and receptor atoms
-# interpenetrate on purpose. Absolute clash detection is meaningless on those,
-# and poses from a softened grid cannot be score-compared with standard ones.
+# interpenetrate on purpose. Detected because softened and standard scores are
+# not comparable and must not be pooled into one ranking. Measured on heavy
+# atoms, softening does NOT shift the bulk of the overlap distribution: the
+# same receptor gives near-identical medians either way. It widens the tail.
+# See CHANGELOG 1.1 for the claim this replaces.
 SOFT_GRID_MARKERS = ("sf05", "sf0.5", "sf_0.5", "sf04", "sf0.4")
 
 
@@ -93,6 +110,7 @@ def grid_is_softened(gridfile: str | None) -> bool:
     name = gridfile.lower()
     return any(m in name for m in SOFT_GRID_MARKERS)
 
+# Strain is reported, not used to reject. See the module docstring.
 STRAIN_PERCENTILE = 90.0
 STRAIN_FLOOR = 8.0
 AROMATIC_FRACTION_MIN = 0.35

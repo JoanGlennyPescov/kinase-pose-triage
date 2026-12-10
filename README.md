@@ -1,132 +1,151 @@
 # kinase-pose-triage
 
-Geometric triage for kinase docking poses. Flags the ones that cannot bind that way, before you spend GPU hours on MD.
+Turns a kinase docking run into a table you can sort, instead of poses you have to rotate one at a time.
 
-Docking scores rank compounds, but a good score does not mean the pose is physically sensible. In a typical top-50 list some poses have atoms interpenetrating, some hold a strained conformer, and some point their rings at solvent instead of into the hinge. Finding those by eye in Maestro takes hours.
+Docking scores rank compounds, but a good score does not mean the pose is physically sensible or that it makes the contacts you care about. Finding that out by eye in Maestro takes hours, and it is the same handful of questions every time: does it clash, what does it touch, does the hinge contact look right.
 
-Kinases only. The pocket logic is anchored on KLIFS 85-position numbering, so there is no meaningful port to GPCRs or other target classes.
+This answers those questions for every pose at once.
 
 ```bash
-python run_triage.py path/to/poses_pv.maegz --hinge 123,124,125 --json report.json
+python src/pose_table.py poses_pv.sdfgz \
+    --residues receptor_residues.txt \
+    --hinge 81,82,83 --gatekeeper 80 --beta3-lysine 33 \
+    -o compounds.csv
 ```
 
-Reads `.maegz` directly. No Schrodinger licence, no Maestro, no GPU.
+Kinases only. Reads `.sdfgz` and `.maegz` directly. No Schrodinger licence, no Maestro, no GPU.
 
-## Start here: check your grid
+## What it is not
 
-The most useful thing this tool does needs no calibration and rests on no assumptions.
+It does not rank compounds for you, and it does not emit a composite score. Nothing tested so far predicts molecular-dynamics stability, and collapsing the columns into one number would assert a weighting nobody has validated. You sort by what you care about.
 
-Glide writes the grid name into every pose as `s_i_glide_gridfile`. A grid built with a van der Waals scaling factor, marked `sf05` or `sf0.5` in the name, shrinks the receptor's radii so that Glide is explicitly permitted to let atoms interpenetrate. Across five docking runs on one target, the effect was absolute:
+## The clash rule
 
-| grid | worst vdW overlap in top 50 |
-| --- | --- |
-| standard (2 runs) | 0.63 A, 0.58 A |
-| softened `sf05` (3 runs) | 1.77 A, 1.78 A, 1.73 A |
+A pose is flagged when a ligand and receptor heavy-atom pair sit more than 0.80 A inside the sum of their Bondi radii. Nitrogen and oxygen pairs are excluded, because those are hydrogen bonds rather than clashes.
 
-The standard-grid runs contained no genuine clashes at all. Every physically impossible contact came from a softened grid, including in one run the single best-scoring compound in the file, which had a 1.48 A heavy-atom contact, shorter than a carbon-nitrogen bond, and still reported a favourable `evdw` because the potential used to score it was soft.
+The threshold comes from crystal structures, not from judgement. Six kinases across five groups, each tested by taking its own co-crystallised ligand in its own experimentally determined pose:
 
-Two consequences:
+| PDB | kinase | group | resolution | ligand heavy atoms | worst overlap |
+| --- | --- | --- | --- | --- | --- |
+| 9SIX | CK1d | CK1 | 1.23 A | 27 | 0.06 A |
+| 6F7B | BUB1 | Other | 2.00 A | 39 | 0.12 A |
+| 3PA3 | CHK1 | CAMK | 1.40 A | 26 | 0.14 A |
+| 8A27 | EGFR | TK | 1.07 A | 48 | 0.17 A |
+| 6Q4G | CDK2 | CMGC | 0.98 A | 20 | 0.37 A |
+| 4KWP | CK2a1 | Other | 1.25 A | 21 | 0.37 A |
 
-- **Scores from a softened run are not comparable with scores from a standard run.** The soft potential inflates the favourable vdW term. Do not merge them into one ranking.
-- A clash flagged on a softened run means "re-minimise on a standard grid before trusting this", not necessarily "bad compound".
+Real poses sit between 0.06 and 0.37 A, median 0.16, with no single atom pair above 0.40 A in any of them. It is not a resolution effect: the 2.00 A structure is cleaner than the 0.98 A one. It is not a size effect: the band holds from 20 to 48 heavy atoms.
 
-If you have been pooling soft-grid and standard-grid results into one top-N, that is probably the largest single source of implausible poses in your list.
+Everything needed to reproduce this is in the repository. The structures themselves are public PDB entries:
 
-## What it measures
-
-Three signals. Two can reject, one only warns.
-
-### Steric clash (rejects)
-
-Van der Waals overlap, not raw distance. Any ligand-receptor heavy-atom pair more than 0.80 A inside the sum of their Bondi radii, excluding N/O to N/O pairs, which are hydrogen bonds rather than clashes.
-
-A flat distance threshold cannot work:
-
-| contact | distance | inside vdW | verdict |
-| --- | --- | --- | --- |
-| ligand N to backbone C | 2.69 A | 0.56 A | fine, appears in validated poses |
-| ligand F to side-chain O | 2.36 A | 0.63 A | fine |
-| ligand N to side-chain C | 1.48 A | 1.77 A | impossible, covalent bond length |
-
-Any single cutoff either admits the third case or rejects the first two.
-
-### Ligand internal strain (rejects, experimental)
-
-Read from `r_i_glide_einternal`, which Glide already writes.
-
-On standard grids this signal produces essentially every rejection the tool currently makes, and the clash rule is silent. On softened grids the opposite is true. So on ordinary docking output, strain *is* the filter.
-
-**This rule is not validated.** Its threshold was set so as not to reject a small number of compounds that remained stable in MD. An independent MMFF energy difference computed on the same poses does not reproduce it: over 400 poses, Spearman 0.35 to 0.44, and at matched 90th-percentile cutoffs only 4 to 6 of 40 flagged poses are the same ones. Adding a distance-dependent dielectric or positional restraints changes the magnitude but not the agreement. Therefore:
-
-- the threshold cannot be transferred to another docking engine,
-- at least one of the two metrics is not measuring the physically relevant quantity,
-- any KEEP or REJECT that rests solely on strain should be treated as provisional.
-
-The JSON output carries `"strain_validated": false` so a downstream tool cannot silently treat the signal as settled. Establishing a defensible threshold from the distribution of real crystallographic poses is the purpose of evaluation 1 in `benchmark/`.
-
-### Aromatic facing at the hinge (warns only)
-
-The fraction of hinge contacts made by ring atoms rather than polar atoms. A low value means the rings point at solvent, which is the artifact this tool was built to catch.
-
-It warns and never rejects: a compound with a stable MD trajectory measured 13%, in the bottom 5% of its library. Rejecting on it would discard a compound known to be good.
-
-Pass the three receptor residue numbers corresponding to KLIFS pocket positions 46 to 48 for your structure. Nothing is hardcoded, so this works on any kinase. If you do not know the mapping, `src/klifs_pocket.py` will derive it from a KLIFS export, the KLIFS API, or by sequence alignment for a model KLIFS does not know. Or simply omit the flag: clash and strain still run, since neither depends on the pocket alignment.
-
-## What this does not do
-
-**It does not predict MD stability.** Two near-identical chemotypes with similar contact maps can differ entirely in whether the ligand stays bound, with the difference appearing only over hundreds of nanoseconds. No static geometric feature measured here separates such a pair.
-
-This is a plausibility filter. It removes poses that cannot be right. It does not tell you which of the survivors will hold.
-
-**The thresholds are not yet validated against negatives.** They were set so as not to reject a small set of compounds known to be good. That is a defensible starting point, not a validation: the filter has not been shown to reject something that deserves rejecting. See `benchmark/`.
-
-## Benchmark (in progress)
-
-`benchmark/structures.csv` holds 31 public kinase structures selected from KLIFS, one per kinase, for a validation that needs no proprietary data:
-
-- Resolution 0.98 to 2.40 A, median 1.50 A
-- All eight kinase groups; 29 drug-like inhibitors, 2 nucleotide controls
-- Non-covalent, DFG-in, ATP-site ligand, no missing pocket atoms
-
-Planned evaluations:
-
-1. **Crystal-pose retention.** Score each crystallographic ligand in its own receptor. Every one must be kept; these are experimentally observed binding modes. This sets thresholds against real geometry rather than against a handful of compounds, and it is the next thing to run.
-2. **Implausibility detection.** Negatives generated by soft-grid redocking and cross-docking, which produce genuinely impossible geometry rather than merely mislocated poses.
-3. **Enrichment.** Whether filtering the top N raises the fraction of near-native poses, measured as MD runs saved.
-
-Note on method: RMSD to the crystallographic pose is used only as an outcome measure in (3), never as the label the rules are judged against. This tool answers "is this pose physically possible", not "is this the near-native pose". A clean pose 6 A from the crystal position is correctly kept, and an RMSD-based label would score that as a failure.
-
-## Notes found while building this
-
-- **A hinge hydrogen-bond constraint makes any hinge H-bond metric useless.** If the docking used one, `b_glide_conssat_*` is True on essentially every pose and scoring that feature just re-measures your own input. An early version of these rules kept 97.6% of 3000 poses for exactly this reason. Check the constraint flags before trusting any hinge-contact feature, including this tool's aromatic warning.
-- Pose files are sorted best-score-first, so a top-N only needs the head of the file.
-- Entries above 300 atoms are receptor-scale complexes, not poses. Scoring one yields a meaningless 0.00 A contact.
-- The receptor entry carries hydrogens; they are filtered before contact analysis, which works on heavy atoms with vdW radii.
-- Ligand formal charges must be read from the file. Without them, protonated nitrogens fail sanitisation and ring perception silently dies for a large fraction of a library.
-
-## Layout
-
-```
-run_triage.py              entry point
-src/triage.py              rules, verdict, reason strings
-src/contacts.py            contact geometry and atom typing
-src/read_maestro.py        dependency-free Maestro .mae / .maegz reader
-src/klifs_pocket.py        KLIFS pocket numbering: local export, API, or alignment
-benchmark/structures.csv   the 31 public structures
+```bash
+python src/crystal_reference.py 6Q4G.pdb HJK --chain A
+python -m pytest tests/ --structures /path/to/pdb_files
 ```
 
-`src/read_maestro.py` is standalone and may be useful on its own: it parses Maestro files with no Schrodinger dependency, including pose-viewer splitting and per-atom property tables.
+`tests/test_crystal_reference.py` is the regression test. Change a radius or a cutoff and it fails.
 
-## Status
+## Check your receptor before you read the verdicts
 
-v0.1, early.
+The largest influence on clash geometry is not the compound or the docking settings. It is which receptor conformation you docked into.
 
-The clash rule and soft-grid detection are ready for use: both are direct geometry and neither needs calibration. The strain rule is experimental and Glide-specific. Public validation on the 31 crystal structures is the next milestone, and it is what will decide whether the strain rule survives, and how aggressive the clash cutoff can be.
+Benchmarking on an internal dataset of around 1,900 poses spanning more than a dozen MD-derived conformations of one kinase model found that frame-to-frame variation within that single model exceeded the gap between a crystal structure and a homology model. Some frames produced contact geometry indistinguishable from a crystal receptor; others shifted the whole distribution far enough that the crystal-calibrated threshold flagged most of the library. Ligand size and docking scores were comparable across frames, so neither explains it.
 
-## Requirements
+That dataset is unpublished and is not distributed here. The consequence for the tool is the part that matters:
 
-Python 3.10+, numpy, scipy, RDKit.
+- An absolute threshold is meaningful on a crystal structure or a close homology model.
+- On an arbitrary MD snapshot it is not, because the whole distribution has moved. A threshold applied there describes the receptor as much as the poses.
+
+`receptor_quality.assess` reports a run's overlap distribution and says whether absolute verdicts can be read as calibrated. It is a diagnostic, not a rejection rule: a per-run baseline was tested as a replacement for the absolute threshold and did not beat it.
+
+One thing it does not yet tell you: which direction corresponds to a pocket that is too tight as against one that is too open. The number separates conformations cleanly and has not been anchored to a physical interpretation, so it is reported as a separator rather than labelled good or bad.
+
+## Columns
+
+**Pose** - whether to trust this docking result
+
+`docking_score`, `worst_overlap`, `clash_ligand_atom`, `clash_residue`, `n_atoms_over_0_6`, `pose_spread`
+
+**Pocket contacts** - what it touches
+
+`hinge_contact`, `hinge_hbonds`, `hinge_nonpolar_pct`, `gatekeeper_contact`, `beta3_lys_contact`, `dfg_contact`, `contact_residues`, `n_contact_residues`
+
+**Score breakdown** - where the docking score came from
+
+`evdw`, `ecoul`, `ehbond`, `elipo`, `einternal`, `erotb`, `emodel`
+
+Two compounds can score identically and be entirely different, one earning it from hydrogen bonds and the other from burying a lipophilic group. The breakdown says which.
+
+**Ionization** - passed through from Epik when present
+
+`epik_state_penalty`, `net_charge`, `tautomer_probability`
+
+**Compound** - whether you want the molecule
+
+`ligand_efficiency`, `heavy_atoms`, `MW`, `clogP`, `TPSA`, `HBD`, `HBA`, `rotatable_bonds`
+
+### Properties are computed, never read from the file
+
+Glide does not calculate them. They are inherited from library preparation, so whether they are present depends entirely on how a library was prepared: in one benchmark set they were present in some runs and wholly absent in others, for that reason alone. Worse, QikProp clogP and RDKit Crippen clogP disagree by up to a full log unit, so filling only the gaps would leave one column holding two scales.
+
+So all of them are computed here with RDKit for every compound and the file's values are ignored. Epik fields cannot be recomputed without Epik, so those are passed through when present and left empty when not.
+
+### Pose spread
+
+Mean pairwise Jaccard distance between the sets of residues each of a compound's poses contacts. 0 means every pose makes the same contacts; 1 means they share none.
+
+RMSD across poses is the obvious measure and the wrong one, because it counts a symmetric ring flip as disagreement when the contacts are identical. Comparing contacts instead lets chemically equivalent orientations score as agreeing.
+
+## Hinge chemistry
+
+Across the reference set, the ligand atoms touching the hinge are mostly nonpolar, median 75%, with one to three polar atoms making the actual hydrogen bonds:
+
+| kinase | hinge contact atoms | nonpolar |
+| --- | --- | --- |
+| CDK2 | 6 | 50% |
+| CK1d | 3 | 67% |
+| CHK1 | 8 | 75% |
+| BUB1 | 5 | 80% |
+| CK2a1 | 2 | 100% |
+| EGFR | 0 | n/a |
+
+Unconstrained docking can place a polar group at the hinge where the real compound places a ring, and score it well. A pose presenting only polar atoms there is outside everything in this set.
+
+EGFR is the useful exception: zero hinge contact, because 8A27 is a back-pocket binder. So absence of a hinge contact is reported as a binding mode, never treated as a failure.
+
+On a run docked with a hinge hydrogen-bond constraint, `b_glide_conssat_*` is true on essentially every pose and hinge features carry no information. The tool detects this and says so rather than reporting a meaningless number.
+
+## What is actually validated
+
+| claim | evidence | status |
+| --- | --- | --- |
+| Clash rule does not reject real poses | 6 crystal structures, 5 kinase groups, 0.98-2.00 A, included here | holds, reproducible |
+| Receptor conformation dominates clash geometry | internal benchmark, ~1,900 poses over a dozen conformations, not distributed | holds |
+| Agreement with expert visual triage | internal, small matched set | suggestive, n is small |
+| `ehbond` separates expert keeps from rejects | internal, same small set | weak, see below |
+| Ligand efficiency ranks compounds usefully | internal; expert rejections ranked among the best by LE | does not hold |
+| Any measure predicts MD stability | internal, single-figure number of 200 ns trajectories, scored blind | unsupported |
+
+The `ehbond` result is the best single-column separation found so far and it still should not be a hard-coded default sort. It is a component of `docking_score` rather than independent of it, and every run it was tested on used a hinge constraint, so it was measuring the bonds beyond the forced one.
+
+"Unsupported" on the last row is deliberate and is not the same as disproven. A handful of trajectories cannot distinguish no signal from a signal too weak to see.
+
+Only the crystal-structure row is reproducible from this repository. The internal benchmark is unpublished work on a target with no experimental structure and is not included; those rows record what has been measured, not what you can rerun here.
+
+## Known gaps
+
+- The most common expert rejection reasons, "projects outward" and "binds weird", are not measured. Three candidate definitions were tested; one was circular, one saturates because almost every atom in a buried ATP site has a neighbour, and the third is a lead rather than a result.
+- No absolute threshold for poorly formed receptor conformations.
+- Nothing is tested outside the kinase fold.
+- Covalent inhibitors are not handled. A covalent bond to a cysteine is about 1.8 A, which this measure cannot distinguish from a severe clash.
+
+## Install
+
+```bash
+pip install -r requirements.txt
+python -m pytest tests/
+```
 
 ## Licence
 
-MIT
+MIT.
