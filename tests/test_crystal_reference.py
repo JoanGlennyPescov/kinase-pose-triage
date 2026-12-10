@@ -88,10 +88,7 @@ def test_band_spans_a_range_of_ligand_sizes():
 @pytest.mark.structures
 def test_measured_values_reproduce(structures_dir):
     """Recompute from the structures themselves when they are available."""
-    import sys
-
-    sys.path.insert(0, str(REPO / "src"))
-    from crystal_reference import measure
+    from kinase_pose_triage.crystal_reference import measure
 
     checked = 0
     for row in load_reference():

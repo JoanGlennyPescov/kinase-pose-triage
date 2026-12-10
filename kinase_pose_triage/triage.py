@@ -67,8 +67,8 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from read_maestro import split_pose_viewer
-from contacts import receptor_atoms, ligand_atoms
+from .read_maestro import split_pose_viewer
+from .contacts import receptor_atoms, ligand_atoms
 
 # A receptor-scale entry is a complex (receptor + ligand) written into the pose
 # stream, not a pose. Scoring one yields a meaningless 0.00 A "contact".

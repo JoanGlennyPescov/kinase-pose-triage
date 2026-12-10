@@ -6,3 +6,8 @@ __pycache__/
 *.pdb
 results/
 .venv/
+
+# build artifacts
+dist/
+build/
+*.egg-info/

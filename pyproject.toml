@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kinase-pose-triage"
+version = "1.1.0"
+description = "Geometric triage for kinase docking poses: flags physically implausible poses and reports what each compound contacts in the pocket"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Joan Glenny Pescov" }]
+keywords = [
+    "kinase",
+    "docking",
+    "structural-biology",
+    "cheminformatics",
+    "glide",
+    "pose-selection",
+    "klifs",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "rdkit>=2023.3",
+]
+
+[project.optional-dependencies]
+structures = ["gemmi>=0.6"]
+test = ["pytest>=7.0", "gemmi>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/JoanGlennyPescov/kinase-pose-triage"
+Source = "https://github.com/JoanGlennyPescov/kinase-pose-triage"
+Changelog = "https://github.com/JoanGlennyPescov/kinase-pose-triage/blob/main/CHANGELOG.md"
+Issues = "https://github.com/JoanGlennyPescov/kinase-pose-triage/issues"
+
+[project.scripts]
+kinase-pose-triage = "kinase_pose_triage.pose_table:main"
+kinase-crystal-reference = "kinase_pose_triage.crystal_reference:main"
+kinase-klifs-pocket = "kinase_pose_triage.klifs_pocket:main"
+
+[tool.setuptools]
+packages = ["kinase_pose_triage"]
+
+[tool.setuptools.package-data]
+kinase_pose_triage = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["structures: needs reference structures via --structures"]
