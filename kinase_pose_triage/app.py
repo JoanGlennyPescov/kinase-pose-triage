@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import gzip
 import re
+import tempfile
 from pathlib import Path
 
 import gradio as gr
 import pandas as pd
+from rdkit import Chem
 
 from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError
 from kinase_pose_triage.pose_table import PocketResidues, build
@@ -48,6 +50,26 @@ def extract_receptor_residues(path: Path) -> list[int] | None:
             except ValueError:
                 continue
     return residues or None
+
+
+def _to_sdf(path: Path) -> Path:
+    """Convert a .maegz/.mae to a temporary SDF so the existing triage can read it."""
+    if path.suffix.lower() in {".sdf", ".sdfgz"}:
+        return path
+    tmp = Path(tempfile.mkstemp(suffix=".sdf")[1])
+    # Decompress if needed
+    mae_path = path
+    if path.name.endswith(".maegz") or path.suffix == ".gz":
+        mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
+        with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
+            f_out.write(f_in.read())
+    suppl = Chem.MaeMolSupplier(str(mae_path))
+    writer = Chem.SDWriter(str(tmp))
+    for mol in suppl:
+        if mol is not None:
+            writer.write(mol)
+    writer.close()
+    return tmp
 
 
 def lookup_klifs(pdb_id: str, chain: str) -> str:
@@ -111,7 +133,8 @@ def run_triage(pose_file, pdb_id: str, chain: str):
         ), None
 
     try:
-        rows = build(path, pocket, residues)
+        sdf_path = _to_sdf(path)
+        rows = build(sdf_path, pocket, residues)
     except Exception as exc:
         return f"Triage failed: {exc}", None
 
