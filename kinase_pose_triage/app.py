@@ -288,13 +288,41 @@ def run_triage(pose_file, identifier: str, chain: str):
     scores = df["docking_score"].dropna()
     score_txt = f"{scores.min():.1f} to {scores.max():.1f}" if len(scores) else "n/a"
 
-    summary = (
-        f"{n} compounds\n"
-        f"Mapping: {source}\n"
-        f"Hinge: {pocket.hinge or 'not found'} | β3-Lysine: {pocket.beta3_lysine or 'not found'}\n\n"
-        f"Pass: {n_pass}   Warn: {n_warn}   Reject: {n_reject}\n"
-        f"Docking score range: {score_txt}"
-    )
+    # Build a clearer summary
+    lines = [
+        f"{n} compounds were analyzed from this Glide docking file.",
+        f"Mapping: {source}",
+        f"Hinge residues: {pocket.hinge or 'not found'}",
+        f"β3-Lysine: {pocket.beta3_lysine or 'not found'}",
+        "",
+        f"Results:",
+        f"  Pass: {n_pass}  (no serious clashes and contact the hinge)",
+        f"  Warn: {n_warn}  (no serious clashes but do not contact the hinge)",
+        f"  Reject: {n_reject}  (serious steric clash with the protein)",
+        "",
+        f"Docking score range: {score_txt}",
+    ]
+
+    # Prioritize compounds that contact key residues
+    if "hinge_contact" in df.columns or "beta3_lys_contact" in df.columns:
+        lines.append("")
+        lines.append("Compounds contacting important residues:")
+        key_contacts = df[
+            (df.get("hinge_contact") == True) |
+            (df.get("beta3_lys_contact") == True)
+        ]
+        if not key_contacts.empty:
+            for _, row in key_contacts.head(5).iterrows():
+                contacts = []
+                if row.get("hinge_contact"):
+                    contacts.append("hinge")
+                if row.get("beta3_lys_contact"):
+                    contacts.append("β3-lysine")
+                lines.append(f"  {row['compound_id']}: {', '.join(contacts)} (score {row['docking_score']:.1f})")
+        else:
+            lines.append("  None of the compounds contact the hinge or β3-lysine.")
+
+    summary = "\n".join(lines)
 
     fig = None
     if len(scores) > 1:
@@ -366,7 +394,7 @@ def build_ui():
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
-                summary = gr.Textbox(label="Summary", lines=7)
+                summary = gr.Textbox(label="Summary", lines=12)
                 plot = gr.Plot(label="Score distribution")
                 table = gr.Dataframe(label="Compounds")
 
