@@ -35,11 +35,11 @@ THREE_TO_ONE = {
 
 # KLIFS standard positions (1-based in the 85-residue pocket)
 # 4-9 P-loop, 17 β3-lysine, 45 gatekeeper, 46-48 hinge, 81-83 DFG
-KLIFS_P_LOOP = (4, 5, 6, 7, 8, 9)          # 0-based: 3-8
-KLIFS_BETA3_LYS = 17                        # 0-based: 16
-KLIFS_GATEKEEPER = 45                       # 0-based: 44
-KLIFS_HINGE = (46, 47, 48)                  # 0-based: 45-47
-KLIFS_DFG = (81, 82, 83)                    # 0-based: 80-82
+KLIFS_P_LOOP = (4, 5, 6, 7, 8, 9)
+KLIFS_BETA3_LYS = 17
+KLIFS_GATEKEEPER = 45
+KLIFS_HINGE = (46, 47, 48)
+KLIFS_DFG = (81, 82, 83)
 
 
 def get_available_chains(identifier: str) -> str:
@@ -147,42 +147,46 @@ def get_klifs_pocket(kinase_name: str) -> str | None:
 
 
 def align_pocket(sequence: str, pocket: str) -> list[int | None]:
-    """Align the (possibly gapped) KLIFS pocket to the structure sequence.
+    """Fit-align the full 85-position KLIFS pocket to the structure sequence.
 
-    Returns a list of length 85 where each entry is the index into `sequence`
-    for that KLIFS position, or None if that position is a gap or unaligned.
+    The pocket must be consumed end-to-end (including poorly matching tails such
+    as DLG or DFS). Only the ends of the structure sequence are free. Gaps in
+    the pocket are the KLIFS character ``_``.
+
+    Returns a list of length 85: sequence index for each KLIFS position, or
+    None for gap positions.
     """
     n, m = len(sequence), len(pocket)
     if n == 0 or m != 85:
         return [None] * 85
 
-    MATCH, MISMATCH, GAP = 2, -1, -1
+    MATCH, MISMATCH, GAP = 2, -1, -2
+    # No zero floor: the alignment cannot reset and abandon the tail.
     H = [[0] * (m + 1) for _ in range(n + 1)]
-    best_score = 0
-    best_i = best_j = 0
+    for j in range(1, m + 1):
+        H[0][j] = H[0][j - 1] + GAP
 
     for i in range(1, n + 1):
         for j in range(1, m + 1):
-            if pocket[j - 1] == "-":
-                H[i][j] = max(0, H[i][j - 1])
+            if pocket[j - 1] == "_":
+                H[i][j] = H[i][j - 1]  # free gap in the pocket
             else:
                 diag = H[i - 1][j - 1] + (MATCH if sequence[i - 1] == pocket[j - 1] else MISMATCH)
-                H[i][j] = max(0, diag, H[i - 1][j] + GAP, H[i][j - 1] + GAP)
-            if H[i][j] > best_score:
-                best_score = H[i][j]
-                best_i, best_j = i, j
+                H[i][j] = max(diag, H[i - 1][j] + GAP, H[i][j - 1] + GAP)
 
+    # Traceback from the end of the pocket (j = 85), choosing the best row.
+    best_i = max(range(n + 1), key=lambda i: H[i][m])
     mapping: list[int | None] = [None] * 85
-    i, j = best_i, best_j
-    while i > 0 and j > 0 and H[i][j] > 0:
-        if pocket[j - 1] == "-":
+    i, j = best_i, m
+    while j > 0:
+        if pocket[j - 1] == "_":
             j -= 1
             continue
-        if H[i][j] == H[i - 1][j - 1] + (MATCH if sequence[i - 1] == pocket[j - 1] else MISMATCH):
+        if i > 0 and H[i][j] == H[i - 1][j - 1] + (MATCH if sequence[i - 1] == pocket[j - 1] else MISMATCH):
             mapping[j - 1] = i - 1
             i -= 1
             j -= 1
-        elif H[i][j] == H[i - 1][j] + GAP:
+        elif i > 0 and H[i][j] == H[i - 1][j] + GAP:
             i -= 1
         else:
             j -= 1
@@ -190,8 +194,8 @@ def align_pocket(sequence: str, pocket: str) -> list[int | None]:
 
 
 def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
-    """Map KLIFS positions onto the structure by aligning the full pocket."""
-    mapping = align_pocket(sequence, pocket)  # pocket_pos -> seq_index
+    """Map KLIFS positions onto the structure by fit-aligning the full pocket."""
+    mapping = align_pocket(sequence, pocket)
 
     def res_at(klifs_1based: int) -> int | None:
         idx = mapping[klifs_1based - 1]
@@ -206,6 +210,12 @@ def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResid
             if r is not None:
                 out.append(r)
         return tuple(out)
+
+    # Sanity check: mapped residue numbers must be non-decreasing.
+    mapped = [resnums[idx] for idx in mapping if idx is not None]
+    if mapped and any(mapped[i] > mapped[i + 1] for i in range(len(mapped) - 1)):
+        # Alignment produced out-of-order residues; return empty rather than nonsense.
+        return PocketResidues()
 
     return PocketResidues(
         hinge=res_list(KLIFS_HINGE),
@@ -358,7 +368,7 @@ def run_triage(pose_file, identifier: str, chain: str):
         if seq_data and klifs_pocket:
             sequence, resnums = seq_data
             pocket = map_landmarks(sequence, resnums, klifs_pocket)
-            source = f"KLIFS kinase {identifier.upper()} (auto-mapped)"
+            source = f"KLIFS kinase {identifier.upper()} (fit-aligned)"
         else:
             source = "kinase name given but mapping failed"
 
@@ -396,6 +406,7 @@ def run_triage(pose_file, identifier: str, chain: str):
         f"Gatekeeper: {pocket.gatekeeper or 'not found'}",
         f"β3-Lysine: {pocket.beta3_lysine or 'not found'}",
         f"P-loop: {pocket.p_loop or 'not found'}",
+        f"DFG: {pocket.dfg or 'not found'}",
         "",
         "Results:",
         f"  Pass: {n_pass}  (no serious clashes and contact the hinge)",
