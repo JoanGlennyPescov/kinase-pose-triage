@@ -33,8 +33,31 @@ THREE_TO_ONE = {
 }
 
 
+def get_available_chains(pdb_id: str) -> str:
+    """Return a readable list of chains KLIFS has for a PDB ID."""
+    pdb_id = (pdb_id or "").strip().lower()
+    if not pdb_id:
+        return "Enter a PDB ID first."
+    try:
+        req = Request(
+            f"{KLIFS_API}/structures_pdb_list?pdb-codes={pdb_id}",
+            headers={"Accept": "application/json"},
+        )
+        with urlopen(req, timeout=15) as r:
+            structures = json.loads(r.read().decode())
+    except Exception as exc:
+        return f"Could not reach KLIFS: {exc}"
+
+    if not structures:
+        return f"KLIFS has no structures for {pdb_id.upper()}."
+
+    chains = sorted({str(s.get("chain", "")).upper() for s in structures if s.get("chain")})
+    if not chains:
+        return f"{pdb_id.upper()}: no chain information available."
+    return f"Available chains for {pdb_id.upper()}: {', '.join(chains)}"
+
+
 def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
-    """Extract one-letter sequence and residue numbers from a .maegz receptor."""
     try:
         with gzip.open(path, "rt", errors="replace") as f:
             text = f.read()
@@ -77,7 +100,6 @@ def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
 
 
 def get_klifs_pocket(kinase_name: str) -> str | None:
-    """Return the 85-character KLIFS pocket sequence for a kinase name."""
     name = kinase_name.strip().upper()
     try:
         req = Request(f"{KLIFS_API}/kinase_names", headers={"Accept": "application/json"})
@@ -109,20 +131,16 @@ def get_klifs_pocket(kinase_name: str) -> str | None:
 
 
 def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
-    """Simple motif-based mapping of key KLIFS positions onto the structure."""
-    # Look for the hinge motif (positions 46-48) and lysine (pos 17)
-    hinge_motif = pocket[45:48]  # 46-48
-    lys = pocket[16]             # 17
+    hinge_motif = pocket[45:48]
+    lys = pocket[16]
 
     hinge_nums = []
     lys_num = None
 
-    # Find hinge
     idx = sequence.find(hinge_motif)
     if idx != -1 and idx + 2 < len(resnums):
         hinge_nums = (resnums[idx], resnums[idx + 1], resnums[idx + 2])
 
-    # Find lysine near the expected region (before hinge)
     if hinge_nums:
         search_end = resnums.index(hinge_nums[0]) if hinge_nums[0] in resnums else len(sequence)
         for i in range(max(0, search_end - 40), search_end):
@@ -217,7 +235,6 @@ def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
     pocket = None
     source = "none"
 
-    # Prefer PDB ID if given
     if pdb_id:
         try:
             mapping = fetch_from_api(pdb_id, chain)
@@ -227,11 +244,10 @@ def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
                 beta3_lysine=(mapping.residue_numbers("beta3_lysine") or [None])[0],
                 dfg=tuple(mapping.residue_numbers("dfg")),
             )
-            source = f"KLIFS PDB {pdb_id.upper()}"
+            source = f"KLIFS PDB {pdb_id.upper()} chain {chain or 'auto'}"
         except Exception as exc:
             return f"KLIFS PDB lookup failed: {exc}", None, None, None
 
-    # Otherwise try kinase name + sequence mapping
     if pocket is None and kinase_name:
         seq_data = extract_sequence(path)
         klifs_pocket = get_klifs_pocket(kinase_name)
@@ -240,7 +256,7 @@ def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
             pocket = map_landmarks(sequence, resnums, klifs_pocket)
             source = f"KLIFS kinase {kinase_name.upper()} (auto-mapped)"
         else:
-            source = f"kinase name given but mapping failed"
+            source = "kinase name given but mapping failed"
 
     if pocket is None:
         pocket = PocketResidues(hinge=(), gatekeeper=None, beta3_lysine=None, dfg=())
@@ -339,7 +355,9 @@ def build_ui():
                 pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
                 kinase_name = gr.Textbox(label="Kinase name", placeholder="e.g. BUB1B or EGFR")
                 pdb_id = gr.Textbox(label="or PDB ID", placeholder="e.g. 6F7B")
-                chain = gr.Textbox(label="Chain", value="A")
+                check_chains_btn = gr.Button("Show available chains")
+                chain_info = gr.Textbox(label="Available chains", lines=2)
+                chain = gr.Textbox(label="Chain", value="A", placeholder="Type the chain you want")
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
@@ -352,6 +370,7 @@ def build_ui():
                 ask_btn = gr.Button("Ask")
                 answer = gr.Textbox(label="Answer", lines=8)
 
+        check_chains_btn.click(get_available_chains, inputs=pdb_id, outputs=chain_info)
         run_btn.click(
             run_triage,
             inputs=[pose_file, kinase_name, pdb_id, chain],
