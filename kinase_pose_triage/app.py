@@ -61,6 +61,11 @@ def get_available_chains(identifier: str) -> str:
 
 
 def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
+    """Return (sequence, residue_numbers) from the first CT in a .maegz.
+
+    Maestro atom lines start with the atom index, then the declared columns.
+    Residue number is parts[5], the one-letter residue code is parts[6].
+    """
     try:
         with gzip.open(path, "rt", errors="replace") as f:
             text = f.read()
@@ -85,17 +90,17 @@ def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
     seen = set()
     for ln in lines[data_start:]:
         parts = ln.split()
-        if len(parts) < 6:
+        if len(parts) < 7:
             continue
         try:
             resnum = int(parts[5])
-            resname = parts[4] if len(parts) > 4 else ""
+            one = parts[6].strip().upper()
         except (ValueError, IndexError):
             continue
-        if resnum not in seen and resname:
+        if resnum not in seen and one:
             seen.add(resnum)
             residues.append(resnum)
-            names.append(THREE_TO_ONE.get(resname.upper(), "X"))
+            names.append(THREE_TO_ONE.get(one, one) if len(one) == 3 else one)
 
     if not residues:
         return None
