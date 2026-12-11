@@ -1,1 +1,1 @@
-PLACEHOLDER_WILL_REPLACE
+"""Gradio UI for kinase pose triage with automatic KLIFS mapping.\n\nRun with:\n    python -m kinase_pose_triage.app\n"""
