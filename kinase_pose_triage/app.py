@@ -33,28 +33,32 @@ THREE_TO_ONE = {
 }
 
 
-def get_available_chains(pdb_id: str) -> str:
-    """Return a readable list of chains KLIFS has for a PDB ID."""
-    pdb_id = (pdb_id or "").strip().lower()
-    if not pdb_id:
-        return "Enter a PDB ID first."
-    try:
-        req = Request(
-            f"{KLIFS_API}/structures_pdb_list?pdb-codes={pdb_id}",
-            headers={"Accept": "application/json"},
-        )
-        with urlopen(req, timeout=15) as r:
-            structures = json.loads(r.read().decode())
-    except Exception as exc:
-        return f"Could not reach KLIFS: {exc}"
+def get_available_chains(identifier: str) -> str:
+    """Return available chains if the identifier looks like a PDB ID."""
+    identifier = (identifier or "").strip()
+    if not identifier:
+        return "Enter a PDB ID or kinase name first."
+    # Only try if it looks like a PDB ID (4 characters, alphanumeric)
+    if len(identifier) == 4 and identifier.isalnum():
+        pdb_id = identifier.lower()
+        try:
+            req = Request(
+                f"{KLIFS_API}/structures_pdb_list?pdb-codes={pdb_id}",
+                headers={"Accept": "application/json"},
+            )
+            with urlopen(req, timeout=15) as r:
+                structures = json.loads(r.read().decode())
+        except Exception as exc:
+            return f"Could not reach KLIFS: {exc}"
 
-    if not structures:
-        return f"KLIFS has no structures for {pdb_id.upper()}."
+        if not structures:
+            return f"KLIFS has no structures for {pdb_id.upper()}."
 
-    chains = sorted({str(s.get("chain", "")).upper() for s in structures if s.get("chain")})
-    if not chains:
-        return f"{pdb_id.upper()}: no chain information available."
-    return f"Available chains for {pdb_id.upper()}: {', '.join(chains)}"
+        chains = sorted({str(s.get("chain", "")).upper() for s in structures if s.get("chain")})
+        if not chains:
+            return f"{pdb_id.upper()}: no chain information available."
+        return f"Available chains for {pdb_id.upper()}: {', '.join(chains)}"
+    return "Chain lookup is only available for PDB IDs."
 
 
 def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
@@ -220,7 +224,7 @@ def _status(row) -> str:
     return "pass"
 
 
-def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
+def run_triage(pose_file, identifier: str, chain: str):
     if pose_file is None:
         return "Drop a .maegz pose-viewer file first.", None, None, None
 
@@ -228,14 +232,17 @@ def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
     if not path.name.endswith(".maegz"):
         return "Only .maegz files are accepted.", None, None, None
 
-    kinase_name = (kinase_name or "").strip()
-    pdb_id = (pdb_id or "").strip().lower()
+    identifier = (identifier or "").strip()
     chain = (chain or "").strip().upper() or None
 
     pocket = None
     source = "none"
 
-    if pdb_id:
+    # Detect if it looks like a PDB ID (4 alphanumeric characters)
+    is_pdb = len(identifier) == 4 and identifier.isalnum()
+
+    if is_pdb:
+        pdb_id = identifier.lower()
         try:
             mapping = fetch_from_api(pdb_id, chain)
             pocket = PocketResidues(
@@ -247,14 +254,14 @@ def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
             source = f"KLIFS PDB {pdb_id.upper()} chain {chain or 'auto'}"
         except Exception as exc:
             return f"KLIFS PDB lookup failed: {exc}", None, None, None
-
-    if pocket is None and kinase_name:
+    elif identifier:
+        # Treat as kinase name
         seq_data = extract_sequence(path)
-        klifs_pocket = get_klifs_pocket(kinase_name)
+        klifs_pocket = get_klifs_pocket(identifier)
         if seq_data and klifs_pocket:
             sequence, resnums = seq_data
             pocket = map_landmarks(sequence, resnums, klifs_pocket)
-            source = f"KLIFS kinase {kinase_name.upper()} (auto-mapped)"
+            source = f"KLIFS kinase {identifier.upper()} (auto-mapped)"
         else:
             source = "kinase name given but mapping failed"
 
@@ -353,8 +360,10 @@ def build_ui():
         with gr.Row():
             with gr.Column(scale=1):
                 pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
-                kinase_name = gr.Textbox(label="Kinase name", placeholder="e.g. BUB1B or EGFR")
-                pdb_id = gr.Textbox(label="or PDB ID", placeholder="e.g. 6F7B")
+                identifier = gr.Textbox(
+                    label="Kinase name or PDB ID",
+                    placeholder="e.g. 6F7B or BUB1B",
+                )
                 check_chains_btn = gr.Button("Show available chains")
                 chain_info = gr.Textbox(label="Available chains", lines=2)
                 chain = gr.Textbox(label="Chain", value="A", placeholder="Type the chain you want")
@@ -370,10 +379,10 @@ def build_ui():
                 ask_btn = gr.Button("Ask")
                 answer = gr.Textbox(label="Answer", lines=8)
 
-        check_chains_btn.click(get_available_chains, inputs=pdb_id, outputs=chain_info)
+        check_chains_btn.click(get_available_chains, inputs=identifier, outputs=chain_info)
         run_btn.click(
             run_triage,
-            inputs=[pose_file, kinase_name, pdb_id, chain],
+            inputs=[pose_file, identifier, chain],
             outputs=[summary, table, plot, state],
         )
         ask_btn.click(
