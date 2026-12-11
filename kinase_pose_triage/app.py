@@ -355,12 +355,7 @@ def build_ui():
 
         with gr.Row():
             with gr.Column(scale=1):
-                pose_file = gr.File(
-                    label="Docking Output File",
-                    file_types=[".maegz"],
-                    file_count="single",
-                )
-                gr.Markdown("Upload docking results<br>**Schrödinger Maestro (.maegz)**")
+                pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
                 identifier = gr.Textbox(
                     label="Kinase name or PDB ID",
                     placeholder="e.g. 6F7B or BUB1B",
