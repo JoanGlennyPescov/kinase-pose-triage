@@ -91,12 +91,6 @@ def _open_text(path: Path) -> str:
 
 
 def read_v3000_coordinates(block: str):
-    """Coordinates and elements from a V3000 molblock.
-
-    Prepared receptors written into a pose-viewer SDF exceed the V2000 atom
-    limit and are stored as V3000, which a counts-line parser silently
-    mis-reads.
-    """
     pt = Chem.GetPeriodicTable()
     z, xyz = [], []
     for line in block.splitlines():
@@ -109,16 +103,13 @@ def read_v3000_coordinates(block: str):
 
 @dataclass
 class PocketResidues:
-    """Residue numbers of the conserved positions, in the receptor's numbering.
-
-    Supply them from a KLIFS pocket mapping (positions 17, 45, 46-48, 81-83) or
-    let `detect` find them geometrically. Nothing is hardcoded per target.
-    """
+    """Residue numbers of the conserved positions, in the receptor's numbering."""
 
     hinge: tuple[int, ...] = ()
     gatekeeper: int | None = None
     beta3_lysine: int | None = None
     dfg: tuple[int, ...] = ()
+    p_loop: tuple[int, ...] = ()   # KLIFS positions 4-9
 
 
 @dataclass
@@ -138,6 +129,7 @@ class PoseRow:
     gatekeeper_contact: bool | None = None
     beta3_lys_contact: bool | None = None
     dfg_contact: bool | None = None
+    p_loop_contact: bool | None = None
     contact_residues: str | None = None
     n_contact_residues: int | None = None
     evdw: float | None = None
@@ -161,7 +153,6 @@ class PoseRow:
 
 
 def compound_properties(mol: Chem.Mol) -> dict:
-    """Computed here every time, never read from the file. See module docstring."""
     return {
         "heavy_atoms": mol.GetNumHeavyAtoms(),
         "MW": round(Descriptors.MolWt(mol), 2),
@@ -174,7 +165,6 @@ def compound_properties(mol: Chem.Mol) -> dict:
 
 
 def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
-    """Clash, contacts and hinge chemistry for one pose."""
     conf = mol.GetConformer()
     heavy = [i for i in range(mol.GetNumAtoms())
              if mol.GetAtomWithIdx(i).GetAtomicNum() != 1]
@@ -184,6 +174,7 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
     hinge_nonpolar = hinge_polar = 0
     hbonds: list[str] = []
     hinge = set(pocket.hinge)
+    p_loop = set(pocket.p_loop)
 
     for i in heavy:
         atom = mol.GetAtomWithIdx(i)
@@ -232,6 +223,8 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
                               if pocket.beta3_lysine else None),
         "dfg_contact": (any(str(d) in residues for d in pocket.dfg)
                         if pocket.dfg else None),
+        "p_loop_contact": (any(str(p) in residues for p in p_loop)
+                           if p_loop else None),
         "contact_residues": ";".join(t for t, _ in ranked[:12]),
         "n_contact_residues": len(residues),
         "_residue_set": frozenset(residues),
@@ -239,14 +232,6 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
 
 
 def pose_spread(residue_sets) -> float | None:
-    """Agreement between a compound's poses, as mean pairwise Jaccard distance.
-
-    RMSD across poses is the obvious measure and the wrong one: it counts a
-    symmetric ring flip as disagreement when the contacts are identical. This
-    compares what each pose touches instead, so chemically equivalent
-    orientations score as agreeing. 0 means every pose makes the same contacts;
-    1 means they share none.
-    """
     sets = [s for s in residue_sets if s]
     if len(sets) < 2:
         return None
@@ -261,12 +246,6 @@ def pose_spread(residue_sets) -> float | None:
 
 
 def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None):
-    """Rows for every compound in a pose-viewer file.
-
-    The first record is the prepared receptor; the rest are poses. Poses are
-    grouped by compound, ranked by docking score, and one row is emitted per
-    compound for its best pose, carrying the spread across all of its poses.
-    """
     path = Path(path)
     records = [r for r in _open_text(path).split("$$$$") if r.strip()]
     if not records:
@@ -346,6 +325,7 @@ def main(argv=None) -> int:
     ap.add_argument("--gatekeeper", type=int)
     ap.add_argument("--beta3-lysine", type=int)
     ap.add_argument("--dfg", help="DFG residue numbers, comma separated")
+    ap.add_argument("--p-loop", help="P-loop residue numbers, comma separated")
     ap.add_argument("--residues", required=True,
                     help="file of receptor residue numbers, one per heavy atom")
     ap.add_argument("--top", type=int)
@@ -357,6 +337,7 @@ def main(argv=None) -> int:
         gatekeeper=args.gatekeeper,
         beta3_lysine=args.beta3_lysine,
         dfg=tuple(int(x) for x in args.dfg.split(",")) if args.dfg else (),
+        p_loop=tuple(int(x) for x in args.p_loop.split(",")) if args.p_loop else (),
     )
     residues = [int(x) for x in Path(args.residues).read_text().split()]
     rows = build(args.posefile, pocket, residues, args.top)
