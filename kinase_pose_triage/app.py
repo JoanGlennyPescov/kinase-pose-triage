@@ -33,6 +33,14 @@ THREE_TO_ONE = {
     "LYN": "K", "CYX": "C", "CYM": "C", "ARN": "R", "MSE": "M",
 }
 
+# KLIFS standard positions (1-based in the 85-residue pocket)
+# 4-9 P-loop, 17 β3-lysine, 45 gatekeeper, 46-48 hinge, 81-83 DFG
+KLIFS_P_LOOP = (4, 5, 6, 7, 8, 9)          # 0-based: 3-8
+KLIFS_BETA3_LYS = 17                        # 0-based: 16
+KLIFS_GATEKEEPER = 45                       # 0-based: 44
+KLIFS_HINGE = (46, 47, 48)                  # 0-based: 45-47
+KLIFS_DFG = (81, 82, 83)                    # 0-based: 80-82
+
 
 def get_available_chains(identifier: str) -> str:
     identifier = (identifier or "").strip()
@@ -138,40 +146,73 @@ def get_klifs_pocket(kinase_name: str) -> str | None:
         return None
 
 
+def align_pocket(sequence: str, pocket: str) -> list[int | None]:
+    """Align the (possibly gapped) KLIFS pocket to the structure sequence.
+
+    Returns a list of length 85 where each entry is the index into `sequence`
+    for that KLIFS position, or None if that position is a gap or unaligned.
+    """
+    n, m = len(sequence), len(pocket)
+    if n == 0 or m != 85:
+        return [None] * 85
+
+    MATCH, MISMATCH, GAP = 2, -1, -1
+    H = [[0] * (m + 1) for _ in range(n + 1)]
+    best_score = 0
+    best_i = best_j = 0
+
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if pocket[j - 1] == "-":
+                H[i][j] = max(0, H[i][j - 1])
+            else:
+                diag = H[i - 1][j - 1] + (MATCH if sequence[i - 1] == pocket[j - 1] else MISMATCH)
+                H[i][j] = max(0, diag, H[i - 1][j] + GAP, H[i][j - 1] + GAP)
+            if H[i][j] > best_score:
+                best_score = H[i][j]
+                best_i, best_j = i, j
+
+    mapping: list[int | None] = [None] * 85
+    i, j = best_i, best_j
+    while i > 0 and j > 0 and H[i][j] > 0:
+        if pocket[j - 1] == "-":
+            j -= 1
+            continue
+        if H[i][j] == H[i - 1][j - 1] + (MATCH if sequence[i - 1] == pocket[j - 1] else MISMATCH):
+            mapping[j - 1] = i - 1
+            i -= 1
+            j -= 1
+        elif H[i][j] == H[i - 1][j] + GAP:
+            i -= 1
+        else:
+            j -= 1
+    return mapping
+
+
 def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
-    hinge_motif = pocket[45:48]
-    lys = pocket[16]
-    gk = pocket[44]
+    """Map KLIFS positions onto the structure by aligning the full pocket."""
+    mapping = align_pocket(sequence, pocket)  # pocket_pos -> seq_index
 
-    hinge_nums = ()
-    lys_num = None
-    gk_num = None
-    p_loop_nums = ()
+    def res_at(klifs_1based: int) -> int | None:
+        idx = mapping[klifs_1based - 1]
+        if idx is None or idx >= len(resnums):
+            return None
+        return resnums[idx]
 
-    idx = sequence.find(hinge_motif)
-    if idx != -1 and idx + 2 < len(resnums):
-        hinge_nums = (resnums[idx], resnums[idx + 1], resnums[idx + 2])
-        if idx > 0:
-            gk_num = resnums[idx - 1]
-
-    if hinge_nums:
-        search_end = resnums.index(hinge_nums[0]) if hinge_nums[0] in resnums else len(sequence)
-        for i in range(max(0, search_end - 40), search_end):
-            if sequence[i] == lys:
-                lys_num = resnums[i]
-                break
-
-    if hinge_nums:
-        hinge_idx = resnums.index(hinge_nums[0])
-        start = max(0, hinge_idx - 50)
-        p_loop_nums = tuple(resnums[start:start + 6]) if start + 6 <= len(resnums) else ()
+    def res_list(positions: tuple[int, ...]) -> tuple[int, ...]:
+        out = []
+        for p in positions:
+            r = res_at(p)
+            if r is not None:
+                out.append(r)
+        return tuple(out)
 
     return PocketResidues(
-        hinge=hinge_nums,
-        gatekeeper=gk_num,
-        beta3_lysine=lys_num,
-        dfg=(),
-        p_loop=p_loop_nums,
+        hinge=res_list(KLIFS_HINGE),
+        gatekeeper=res_at(KLIFS_GATEKEEPER),
+        beta3_lysine=res_at(KLIFS_BETA3_LYS),
+        dfg=res_list(KLIFS_DFG),
+        p_loop=res_list(KLIFS_P_LOOP),
     )
 
 
