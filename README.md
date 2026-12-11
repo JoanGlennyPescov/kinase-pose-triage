@@ -6,14 +6,9 @@ Drop a pose-viewer `.maegz` file. The tool flags steric clashes, maps the import
 
 ## Run it
 
-```bash
-git clone https://github.com/JoanGlennyPescov/kinase-pose-triage.git
-cd kinase-pose-triage
-pip install -r requirements.txt
-python -m kinase_pose_triage.app
-```
+Full installation steps (Python version check, Download ZIP, Windows Command Prompt vs Mac Terminal) are in the Wiki: [Installation](https://github.com/JoanGlennyPescov/kinase-pose-triage/wiki/Installation).
 
-Open the local URL that appears (usually `http://127.0.0.1:7860`).
+Once the app is running, open the local URL that appears (usually `http://127.0.0.1:7860`).
 
 1. Drop a Glide pose-viewer `.maegz` file.
 2. Optionally enter a kinase name (e.g. `BUB1B`) or a PDB ID (e.g. `6F7B`).
@@ -173,13 +168,6 @@ Only the crystal-structure row is reproducible from this repository. The rows ma
 - No absolute threshold for poorly formed receptor conformations.
 - Nothing is tested outside the kinase fold.
 - Covalent inhibitors are not handled. A covalent bond to a cysteine is about 1.8 A, which this measure cannot distinguish from a severe clash.
-
-## Install
-
-```bash
-pip install -r requirements.txt
-python -m pytest tests/
-```
 
 ## Licence
 
