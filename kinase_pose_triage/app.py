@@ -133,9 +133,9 @@ def get_klifs_pocket(kinase_name: str) -> str | None:
 
 
 def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
-    hinge_motif = pocket[45:48]   # positions 46-48
-    lys = pocket[16]              # position 17
-    gk = pocket[44]               # position 45
+    hinge_motif = pocket[45:48]
+    lys = pocket[16]
+    gk = pocket[44]
 
     hinge_nums = ()
     lys_num = None
@@ -145,7 +145,6 @@ def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResid
     idx = sequence.find(hinge_motif)
     if idx != -1 and idx + 2 < len(resnums):
         hinge_nums = (resnums[idx], resnums[idx + 1], resnums[idx + 2])
-        # Gatekeeper is immediately before the hinge
         if idx > 0:
             gk_num = resnums[idx - 1]
 
@@ -156,8 +155,6 @@ def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResid
                 lys_num = resnums[i]
                 break
 
-    # P-loop is roughly positions 4-9; look for GxGxxG motif near the start of the kinase domain
-    # Simple approach: take a window before the hinge
     if hinge_nums:
         hinge_idx = resnums.index(hinge_nums[0])
         start = max(0, hinge_idx - 50)
@@ -256,12 +253,10 @@ def run_triage(pose_file, identifier: str, chain: str):
         pdb_id = identifier.lower()
         try:
             mapping = fetch_from_api(pdb_id, chain)
-            # Approximate P-loop as the 6 residues before the gatekeeper region
             hinge = mapping.residue_numbers("hinge")
             gk = (mapping.residue_numbers("gatekeeper") or [None])[0]
             p_loop = ()
             if gk:
-                # Simple placeholder; real mapping would use KLIFS positions 4-9
                 p_loop = tuple(range(gk - 15, gk - 9)) if gk > 20 else ()
             pocket = PocketResidues(
                 hinge=tuple(hinge),
@@ -326,11 +321,11 @@ def run_triage(pose_file, identifier: str, chain: str):
         f"Docking score range: {score_txt}",
     ]
 
-    # Prioritize compounds contacting key residues
+    # Show compounds with contact counts
     contact_cols = ["hinge_contact", "gatekeeper_contact", "beta3_lys_contact", "p_loop_contact"]
     if any(c in df.columns for c in contact_cols):
         lines.append("")
-        lines.append("Compounds contacting important residues:")
+        lines.append("Compounds contacting important residues (number of residues contacted):")
         mask = False
         for col in contact_cols:
             if col in df.columns:
@@ -338,17 +333,19 @@ def run_triage(pose_file, identifier: str, chain: str):
         key_contacts = df[mask] if isinstance(mask, pd.Series) else df.iloc[0:0]
         if not key_contacts.empty:
             for _, row in key_contacts.head(8).iterrows():
-                contacts = []
+                parts = []
                 if row.get("hinge_contact"):
-                    contacts.append("hinge")
+                    n_hinge = row.get("hinge_n_residues") or 0
+                    parts.append(f"hinge ({n_hinge})")
                 if row.get("gatekeeper_contact"):
-                    contacts.append("gatekeeper")
+                    parts.append("gatekeeper (1)")
                 if row.get("beta3_lys_contact"):
-                    contacts.append("β3-lysine")
+                    parts.append("β3-lysine (1)")
                 if row.get("p_loop_contact"):
-                    contacts.append("P-loop")
-                if contacts:
-                    lines.append(f"  {row['compound_id']}: {', '.join(contacts)} (score {row['docking_score']:.1f})")
+                    n_ploop = row.get("p_loop_n_residues") or 0
+                    parts.append(f"P-loop ({n_ploop})")
+                if parts:
+                    lines.append(f"  {row['compound_id']}: {', '.join(parts)} (score {row['docking_score']:.1f})")
         else:
             lines.append("  None of the compounds contact the hinge, gatekeeper, β3-lysine, or P-loop.")
 
@@ -383,7 +380,8 @@ def agent_reply(question: str, df: pd.DataFrame):
         if "hinge_contact" not in df.columns:
             return "Hinge contact was not computed."
         hits = df[df["hinge_contact"] == True]
-        return f"{len(hits)} compounds contact the hinge.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
+        cols = ["compound_id", "docking_score", "hinge_n_residues"]
+        return f"{len(hits)} compounds contact the hinge.\n" + hits[cols].head(10).to_string(index=False)
 
     if "gate" in q or "gatekeeper" in q:
         if "gatekeeper_contact" not in df.columns:
@@ -395,7 +393,8 @@ def agent_reply(question: str, df: pd.DataFrame):
         if "p_loop_contact" not in df.columns:
             return "P-loop contact was not computed."
         hits = df[df["p_loop_contact"] == True]
-        return f"{len(hits)} compounds contact the P-loop.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
+        cols = ["compound_id", "docking_score", "p_loop_n_residues"]
+        return f"{len(hits)} compounds contact the P-loop.\n" + hits[cols].head(10).to_string(index=False)
 
     if "clash" in q or "reject" in q or "overlap" in q:
         hits = df[df["status"] == "reject"]
@@ -436,7 +435,7 @@ def build_ui():
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
-                summary = gr.Textbox(label="Summary", lines=14)
+                summary = gr.Textbox(label="Summary", lines=16)
                 plot = gr.Plot(label="Score distribution")
                 table = gr.Dataframe(label="Compounds")
 
