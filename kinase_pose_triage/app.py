@@ -71,7 +71,7 @@ def lookup_kinase_name(name: str) -> str:
         lines.append(f"DFG (pos 81-83): {pocket[80:83]}")
         lines.append("")
         lines.append("These are the amino acids at the standard KLIFS positions.")
-        lines.append("To use them on your structure, align your sequence to this pocket or type the residue numbers manually.")
+        lines.append("To use them on your structure, type the residue numbers manually.")
     else:
         lines.append("Pocket sequence not available for this entry.")
     return "\n".join(lines)
@@ -110,15 +110,11 @@ def extract_receptor_residues(path: Path) -> list[int] | None:
 
 
 def _to_sdf(path: Path) -> Path:
-    """Convert .maegz/.mae to SDF, skipping molecules that cause stereo-bond errors."""
-    if path.suffix.lower() in {".sdf", ".sdfgz"}:
-        return path
+    """Convert .maegz to SDF, skipping molecules that cause stereo-bond errors."""
     tmp = Path(tempfile.mkstemp(suffix=".sdf")[1])
-    mae_path = path
-    if path.name.endswith(".maegz") or path.suffix == ".gz":
-        mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
-        with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
-            f_out.write(f_in.read())
+    mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
+    with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
+        f_out.write(f_in.read())
 
     suppl = Chem.MaeMolSupplier(str(mae_path), sanitize=False, removeHs=False)
     writer = Chem.SDWriter(str(tmp))
@@ -127,7 +123,6 @@ def _to_sdf(path: Path) -> Path:
         if mol is None:
             continue
         try:
-            # Clear problematic stereo information if present
             Chem.AssignStereochemistry(mol, force=True, cleanIt=True)
             writer.write(mol)
             written += 1
@@ -149,9 +144,12 @@ def _status(row) -> str:
 
 def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: str, manual_lys: str):
     if pose_file is None:
-        return "Drop a pose-viewer file first.", None, None, None
+        return "Drop a .maegz pose-viewer file first.", None, None, None
 
     path = Path(pose_file.name if hasattr(pose_file, "name") else pose_file)
+    if not path.name.endswith(".maegz"):
+        return "Only .maegz files are accepted. Export the pose-viewer from Maestro as .maegz.", None, None, None
+
     pdb_id = (pdb_id or "").strip().lower()
     chain = (chain or "").strip().upper() or None
 
@@ -187,15 +185,10 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
             source = "no residue labels (clash + contacts only)"
 
     residues = extract_receptor_residues(path)
-    if residues is None and protein_file is not None:
-        prot_path = Path(protein_file.name if hasattr(protein_file, "name") else protein_file)
-        residues = extract_receptor_residues(prot_path)
-
     if residues is None:
         return (
             f"Mapping source: {source}\n"
-            "Could not extract receptor residue numbers from the pose file.\n"
-            "Upload the protein file used for docking or use a .maegz pose file."
+            "Could not extract receptor residue numbers from the .maegz file."
         ), None, None, None
 
     try:
@@ -275,7 +268,7 @@ def build_ui():
     with gr.Blocks(title="Kinase pose triage") as demo:
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
-            "Drop a Glide pose-viewer file. Everything runs on this computer. No data leaves the machine.\n\n"
+            "Drop a Glide pose-viewer .maegz file. Everything runs on this computer. No data leaves the machine.\n\n"
             "**PDB ID is optional.** For kinases without a crystal structure, "
             "enter the kinase name to see the KLIFS gatekeeper / hinge / lysine residues."
         )
@@ -284,8 +277,7 @@ def build_ui():
 
         with gr.Row():
             with gr.Column(scale=1):
-                pose_file = gr.File(label="Pose-viewer file (.maegz preferred)", file_types=[".sdf", ".sdfgz", ".maegz", ".mae"])
-                protein_file = gr.File(label="Protein file used for docking (optional)", file_types=[".pdb", ".mae", ".maegz"])
+                pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
                 kinase_name = gr.Textbox(label="Kinase name (optional)", placeholder="e.g. EGFR")
                 lookup_kinase_btn = gr.Button("Look up in KLIFS")
                 kinase_info = gr.Textbox(label="KLIFS info", lines=8)
@@ -308,7 +300,7 @@ def build_ui():
         lookup_kinase_btn.click(lookup_kinase_name, inputs=kinase_name, outputs=kinase_info)
         run_btn.click(
             run_triage,
-            inputs=[pose_file, pdb_id, chain, protein_file, manual_hinge, manual_lys],
+            inputs=[pose_file, pdb_id, chain, gr.State(None), manual_hinge, manual_lys],
             outputs=[summary, table, plot, state],
         )
         ask_btn.click(
