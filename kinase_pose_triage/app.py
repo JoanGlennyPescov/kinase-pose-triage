@@ -1,4 +1,4 @@
-"""Gradio UI for kinase pose triage with summary and Agent panel.
+"""Gradio UI for kinase pose triage with automatic KLIFS mapping.
 
 Run with:
     python -m kinase_pose_triage.app
@@ -18,32 +18,80 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from rdkit import Chem
 
-from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError, BETA3_LYSINE, GATEKEEPER, HINGE, DFG
+from kinase_pose_triage.klifs_pocket import fetch_from_api, KlifsError
 from kinase_pose_triage.pose_table import PocketResidues, build
 
 KLIFS_API = "https://klifs.net/api_v2"
 
+THREE_TO_ONE = {
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
+    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
+    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
+    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    "HIE": "H", "HID": "H", "HIP": "H", "ASH": "D", "GLH": "E",
+    "LYN": "K", "CYX": "C", "CYM": "C", "ARN": "R", "MSE": "M",
+}
 
-def lookup_kinase_name(name: str) -> str:
-    """Look up a kinase by name/gene in KLIFS and return pocket landmark info."""
-    name = (name or "").strip().upper()
-    if not name:
-        return "Enter a kinase name."
+
+def extract_sequence(path: Path) -> tuple[str, list[int]] | None:
+    """Extract one-letter sequence and residue numbers from a .maegz receptor."""
+    try:
+        with gzip.open(path, "rt", errors="replace") as f:
+            text = f.read()
+    except Exception:
+        return None
+
+    m = re.search(r"m_atom\[\d+\] \{([^}]+)\}", text)
+    if not m:
+        return None
+    block = m.group(1)
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    data_start = None
+    for i, ln in enumerate(lines):
+        if ln == ":::":
+            data_start = i + 1
+            break
+    if data_start is None:
+        return None
+
+    residues = []
+    names = []
+    seen = set()
+    for ln in lines[data_start:]:
+        parts = ln.split()
+        if len(parts) < 6:
+            continue
+        try:
+            resnum = int(parts[5])
+            resname = parts[4] if len(parts) > 4 else ""
+        except (ValueError, IndexError):
+            continue
+        if resnum not in seen and resname:
+            seen.add(resnum)
+            residues.append(resnum)
+            names.append(THREE_TO_ONE.get(resname.upper(), "X"))
+
+    if not residues:
+        return None
+    return "".join(names), residues
+
+
+def get_klifs_pocket(kinase_name: str) -> str | None:
+    """Return the 85-character KLIFS pocket sequence for a kinase name."""
+    name = kinase_name.strip().upper()
     try:
         req = Request(f"{KLIFS_API}/kinase_names", headers={"Accept": "application/json"})
         with urlopen(req, timeout=20) as r:
             kinases = json.loads(r.read().decode())
-    except Exception as exc:
-        return f"Could not reach KLIFS: {exc}"
+    except Exception:
+        return None
 
     matches = [
         k for k in kinases
-        if name in str(k.get("name", "")).upper()
-        or name in str(k.get("gene_name", "")).upper()
+        if name in str(k.get("name", "")).upper() or name in str(k.get("gene_name", "")).upper()
     ]
     if not matches:
-        return f"No kinase named '{name}' found in KLIFS."
-
+        return None
     human = [k for k in matches if str(k.get("species", "")).lower() == "human"]
     chosen = human[0] if human else matches[0]
 
@@ -55,26 +103,39 @@ def lookup_kinase_name(name: str) -> str:
         with urlopen(req2, timeout=15) as r:
             info = json.loads(r.read().decode())
         pocket = info[0].get("pocket", "") if info else ""
+        return pocket if len(pocket) == 85 else None
     except Exception:
-        pocket = ""
+        return None
 
-    lines = [
-        f"{chosen.get('full_name') or chosen.get('name')} ({chosen.get('species')})",
-        f"Gene: {chosen.get('gene_name')} | KLIFS name: {chosen.get('name')}",
-        f"Kinase ID: {chosen.get('kinase_ID')}",
-    ]
-    if len(pocket) == 85:
-        lines.append("")
-        lines.append(f"β3-Lysine (pos 17): {pocket[16]}")
-        lines.append(f"Gatekeeper (pos 45): {pocket[44]}")
-        lines.append(f"Hinge (pos 46-48): {pocket[45:48]}")
-        lines.append(f"DFG (pos 81-83): {pocket[80:83]}")
-        lines.append("")
-        lines.append("These are the amino acids at the standard KLIFS positions.")
-        lines.append("To use them on your structure, type the residue numbers manually.")
-    else:
-        lines.append("Pocket sequence not available for this entry.")
-    return "\n".join(lines)
+
+def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
+    """Simple motif-based mapping of key KLIFS positions onto the structure."""
+    # Look for the hinge motif (positions 46-48) and lysine (pos 17)
+    hinge_motif = pocket[45:48]  # 46-48
+    lys = pocket[16]             # 17
+
+    hinge_nums = []
+    lys_num = None
+
+    # Find hinge
+    idx = sequence.find(hinge_motif)
+    if idx != -1 and idx + 2 < len(resnums):
+        hinge_nums = (resnums[idx], resnums[idx + 1], resnums[idx + 2])
+
+    # Find lysine near the expected region (before hinge)
+    if hinge_nums:
+        search_end = resnums.index(hinge_nums[0]) if hinge_nums[0] in resnums else len(sequence)
+        for i in range(max(0, search_end - 40), search_end):
+            if sequence[i] == lys:
+                lys_num = resnums[i]
+                break
+
+    return PocketResidues(
+        hinge=hinge_nums,
+        gatekeeper=None,
+        beta3_lysine=lys_num,
+        dfg=(),
+    )
 
 
 def extract_receptor_residues(path: Path) -> list[int] | None:
@@ -110,7 +171,6 @@ def extract_receptor_residues(path: Path) -> list[int] | None:
 
 
 def _to_sdf(path: Path) -> Path:
-    """Convert .maegz to SDF, skipping molecules that cause stereo-bond errors."""
     tmp = Path(tempfile.mkstemp(suffix=".sdf")[1])
     mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
     with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
@@ -142,20 +202,22 @@ def _status(row) -> str:
     return "pass"
 
 
-def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: str, manual_lys: str):
+def run_triage(pose_file, kinase_name: str, pdb_id: str, chain: str):
     if pose_file is None:
         return "Drop a .maegz pose-viewer file first.", None, None, None
 
     path = Path(pose_file.name if hasattr(pose_file, "name") else pose_file)
     if not path.name.endswith(".maegz"):
-        return "Only .maegz files are accepted. Export the pose-viewer from Maestro as .maegz.", None, None, None
+        return "Only .maegz files are accepted.", None, None, None
 
+    kinase_name = (kinase_name or "").strip()
     pdb_id = (pdb_id or "").strip().lower()
     chain = (chain or "").strip().upper() or None
 
     pocket = None
-    source = "manual / no KLIFS"
+    source = "none"
 
+    # Prefer PDB ID if given
     if pdb_id:
         try:
             mapping = fetch_from_api(pdb_id, chain)
@@ -165,31 +227,28 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
                 beta3_lysine=(mapping.residue_numbers("beta3_lysine") or [None])[0],
                 dfg=tuple(mapping.residue_numbers("dfg")),
             )
-            source = f"KLIFS {pdb_id.upper()}"
+            source = f"KLIFS PDB {pdb_id.upper()}"
         except Exception as exc:
-            return f"KLIFS lookup failed: {exc}", None, None, None
+            return f"KLIFS PDB lookup failed: {exc}", None, None, None
+
+    # Otherwise try kinase name + sequence mapping
+    if pocket is None and kinase_name:
+        seq_data = extract_sequence(path)
+        klifs_pocket = get_klifs_pocket(kinase_name)
+        if seq_data and klifs_pocket:
+            sequence, resnums = seq_data
+            pocket = map_landmarks(sequence, resnums, klifs_pocket)
+            source = f"KLIFS kinase {kinase_name.upper()} (auto-mapped)"
+        else:
+            source = f"kinase name given but mapping failed"
 
     if pocket is None:
-        try:
-            hinge = tuple(int(x) for x in (manual_hinge or "").replace(",", " ").split() if x.strip())
-            lys = int(manual_lys) if (manual_lys or "").strip() else None
-            pocket = PocketResidues(
-                hinge=hinge,
-                gatekeeper=None,
-                beta3_lysine=lys,
-                dfg=(),
-            )
-            source = "manual residue numbers"
-        except ValueError:
-            pocket = PocketResidues(hinge=(), gatekeeper=None, beta3_lysine=None, dfg=())
-            source = "no residue labels (clash + contacts only)"
+        pocket = PocketResidues(hinge=(), gatekeeper=None, beta3_lysine=None, dfg=())
+        source = "no KLIFS mapping"
 
     residues = extract_receptor_residues(path)
     if residues is None:
-        return (
-            f"Mapping source: {source}\n"
-            "Could not extract receptor residue numbers from the .maegz file."
-        ), None, None, None
+        return "Could not extract receptor residue numbers from the .maegz file.", None, None, None
 
     try:
         sdf_path = _to_sdf(path)
@@ -213,7 +272,7 @@ def run_triage(pose_file, pdb_id: str, chain: str, protein_file, manual_hinge: s
     summary = (
         f"{n} compounds\n"
         f"Mapping: {source}\n"
-        f"Hinge: {pocket.hinge or 'not set'} | β3-Lysine: {pocket.beta3_lysine or 'not set'}\n\n"
+        f"Hinge: {pocket.hinge or 'not found'} | β3-Lysine: {pocket.beta3_lysine or 'not found'}\n\n"
         f"Pass: {n_pass}   Warn: {n_warn}   Reject: {n_reject}\n"
         f"Docking score range: {score_txt}"
     )
@@ -239,13 +298,13 @@ def agent_reply(question: str, df: pd.DataFrame):
 
     if "beta" in q or "lys" in q or "lysine" in q:
         if "beta3_lys_contact" not in df.columns:
-            return "β3-lysine contact was not computed (no residue number given)."
+            return "β3-lysine contact was not computed."
         hits = df[df["beta3_lys_contact"] == True]
         return f"{len(hits)} compounds contact the β3-lysine.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
 
     if "hinge" in q:
         if "hinge_contact" not in df.columns:
-            return "Hinge contact was not computed (no residue numbers given)."
+            return "Hinge contact was not computed."
         hits = df[df["hinge_contact"] == True]
         return f"{len(hits)} compounds contact the hinge.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
 
@@ -268,9 +327,9 @@ def build_ui():
     with gr.Blocks(title="Kinase pose triage") as demo:
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
-            "Drop a Glide pose-viewer .maegz file. Everything runs on this computer. No data leaves the machine.\n\n"
-            "**PDB ID is optional.** For kinases without a crystal structure, "
-            "enter the kinase name to see the KLIFS gatekeeper / hinge / lysine residues."
+            "Drop a Glide pose-viewer .maegz file and enter a kinase name or PDB ID.\n"
+            "The tool will map KLIFS positions (hinge, β3-lysine) onto your structure automatically.\n"
+            "Everything runs on this computer. No data leaves the machine."
         )
 
         state = gr.State()
@@ -278,13 +337,9 @@ def build_ui():
         with gr.Row():
             with gr.Column(scale=1):
                 pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
-                kinase_name = gr.Textbox(label="Kinase name (optional)", placeholder="e.g. EGFR")
-                lookup_kinase_btn = gr.Button("Look up in KLIFS")
-                kinase_info = gr.Textbox(label="KLIFS info", lines=8)
-                pdb_id = gr.Textbox(label="Receptor PDB ID (optional)", placeholder="e.g. 6F7B")
+                kinase_name = gr.Textbox(label="Kinase name", placeholder="e.g. BUB1B or EGFR")
+                pdb_id = gr.Textbox(label="or PDB ID", placeholder="e.g. 6F7B")
                 chain = gr.Textbox(label="Chain", value="A")
-                manual_hinge = gr.Textbox(label="Hinge residues (optional)", placeholder="e.g. 867 868 869")
-                manual_lys = gr.Textbox(label="β3-Lysine residue number (optional)", placeholder="e.g. 821")
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
@@ -297,10 +352,9 @@ def build_ui():
                 ask_btn = gr.Button("Ask")
                 answer = gr.Textbox(label="Answer", lines=8)
 
-        lookup_kinase_btn.click(lookup_kinase_name, inputs=kinase_name, outputs=kinase_info)
         run_btn.click(
             run_triage,
-            inputs=[pose_file, pdb_id, chain, gr.State(None), manual_hinge, manual_lys],
+            inputs=[pose_file, kinase_name, pdb_id, chain],
             outputs=[summary, table, plot, state],
         )
         ask_btn.click(
