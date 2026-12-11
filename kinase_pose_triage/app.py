@@ -360,8 +360,7 @@ def build_ui():
                     file_types=[".maegz"],
                     file_count="single",
                 )
-                gr.Markdown("Upload docking results  
-**Schrödinger Maestro (.maegz)**")
+                gr.Markdown("Upload docking results<br>**Schrödinger Maestro (.maegz)**")
                 identifier = gr.Textbox(
                     label="Kinase name or PDB ID",
                     placeholder="e.g. 6F7B or BUB1B",
