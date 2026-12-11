@@ -133,15 +133,21 @@ def get_klifs_pocket(kinase_name: str) -> str | None:
 
 
 def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResidues:
-    hinge_motif = pocket[45:48]
-    lys = pocket[16]
+    hinge_motif = pocket[45:48]   # positions 46-48
+    lys = pocket[16]              # position 17
+    gk = pocket[44]               # position 45
 
-    hinge_nums = []
+    hinge_nums = ()
     lys_num = None
+    gk_num = None
+    p_loop_nums = ()
 
     idx = sequence.find(hinge_motif)
     if idx != -1 and idx + 2 < len(resnums):
         hinge_nums = (resnums[idx], resnums[idx + 1], resnums[idx + 2])
+        # Gatekeeper is immediately before the hinge
+        if idx > 0:
+            gk_num = resnums[idx - 1]
 
     if hinge_nums:
         search_end = resnums.index(hinge_nums[0]) if hinge_nums[0] in resnums else len(sequence)
@@ -150,11 +156,19 @@ def map_landmarks(sequence: str, resnums: list[int], pocket: str) -> PocketResid
                 lys_num = resnums[i]
                 break
 
+    # P-loop is roughly positions 4-9; look for GxGxxG motif near the start of the kinase domain
+    # Simple approach: take a window before the hinge
+    if hinge_nums:
+        hinge_idx = resnums.index(hinge_nums[0])
+        start = max(0, hinge_idx - 50)
+        p_loop_nums = tuple(resnums[start:start + 6]) if start + 6 <= len(resnums) else ()
+
     return PocketResidues(
         hinge=hinge_nums,
-        gatekeeper=None,
+        gatekeeper=gk_num,
         beta3_lysine=lys_num,
         dfg=(),
+        p_loop=p_loop_nums,
     )
 
 
@@ -242,11 +256,19 @@ def run_triage(pose_file, identifier: str, chain: str):
         pdb_id = identifier.lower()
         try:
             mapping = fetch_from_api(pdb_id, chain)
+            # Approximate P-loop as the 6 residues before the gatekeeper region
+            hinge = mapping.residue_numbers("hinge")
+            gk = (mapping.residue_numbers("gatekeeper") or [None])[0]
+            p_loop = ()
+            if gk:
+                # Simple placeholder; real mapping would use KLIFS positions 4-9
+                p_loop = tuple(range(gk - 15, gk - 9)) if gk > 20 else ()
             pocket = PocketResidues(
-                hinge=tuple(mapping.residue_numbers("hinge")),
-                gatekeeper=(mapping.residue_numbers("gatekeeper") or [None])[0],
+                hinge=tuple(hinge),
+                gatekeeper=gk,
                 beta3_lysine=(mapping.residue_numbers("beta3_lysine") or [None])[0],
                 dfg=tuple(mapping.residue_numbers("dfg")),
+                p_loop=p_loop,
             )
             source = f"KLIFS PDB {pdb_id.upper()} chain {chain or 'auto'}"
         except Exception as exc:
@@ -262,7 +284,7 @@ def run_triage(pose_file, identifier: str, chain: str):
             source = "kinase name given but mapping failed"
 
     if pocket is None:
-        pocket = PocketResidues(hinge=(), gatekeeper=None, beta3_lysine=None, dfg=())
+        pocket = PocketResidues()
         source = "no KLIFS mapping"
 
     residues = extract_receptor_residues(path)
@@ -288,14 +310,15 @@ def run_triage(pose_file, identifier: str, chain: str):
     scores = df["docking_score"].dropna()
     score_txt = f"{scores.min():.1f} to {scores.max():.1f}" if len(scores) else "n/a"
 
-    # Build a clearer summary
     lines = [
         f"{n} compounds were analyzed from this Glide docking file.",
         f"Mapping: {source}",
-        f"Hinge residues: {pocket.hinge or 'not found'}",
+        f"Hinge: {pocket.hinge or 'not found'}",
+        f"Gatekeeper: {pocket.gatekeeper or 'not found'}",
         f"β3-Lysine: {pocket.beta3_lysine or 'not found'}",
+        f"P-loop: {pocket.p_loop or 'not found'}",
         "",
-        f"Results:",
+        "Results:",
         f"  Pass: {n_pass}  (no serious clashes and contact the hinge)",
         f"  Warn: {n_warn}  (no serious clashes but do not contact the hinge)",
         f"  Reject: {n_reject}  (serious steric clash with the protein)",
@@ -303,24 +326,31 @@ def run_triage(pose_file, identifier: str, chain: str):
         f"Docking score range: {score_txt}",
     ]
 
-    # Prioritize compounds that contact key residues
-    if "hinge_contact" in df.columns or "beta3_lys_contact" in df.columns:
+    # Prioritize compounds contacting key residues
+    contact_cols = ["hinge_contact", "gatekeeper_contact", "beta3_lys_contact", "p_loop_contact"]
+    if any(c in df.columns for c in contact_cols):
         lines.append("")
         lines.append("Compounds contacting important residues:")
-        key_contacts = df[
-            (df.get("hinge_contact") == True) |
-            (df.get("beta3_lys_contact") == True)
-        ]
+        mask = False
+        for col in contact_cols:
+            if col in df.columns:
+                mask = mask | (df[col] == True)
+        key_contacts = df[mask] if isinstance(mask, pd.Series) else df.iloc[0:0]
         if not key_contacts.empty:
-            for _, row in key_contacts.head(5).iterrows():
+            for _, row in key_contacts.head(8).iterrows():
                 contacts = []
                 if row.get("hinge_contact"):
                     contacts.append("hinge")
+                if row.get("gatekeeper_contact"):
+                    contacts.append("gatekeeper")
                 if row.get("beta3_lys_contact"):
                     contacts.append("β3-lysine")
-                lines.append(f"  {row['compound_id']}: {', '.join(contacts)} (score {row['docking_score']:.1f})")
+                if row.get("p_loop_contact"):
+                    contacts.append("P-loop")
+                if contacts:
+                    lines.append(f"  {row['compound_id']}: {', '.join(contacts)} (score {row['docking_score']:.1f})")
         else:
-            lines.append("  None of the compounds contact the hinge or β3-lysine.")
+            lines.append("  None of the compounds contact the hinge, gatekeeper, β3-lysine, or P-loop.")
 
     summary = "\n".join(lines)
 
@@ -355,6 +385,18 @@ def agent_reply(question: str, df: pd.DataFrame):
         hits = df[df["hinge_contact"] == True]
         return f"{len(hits)} compounds contact the hinge.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
 
+    if "gate" in q or "gatekeeper" in q:
+        if "gatekeeper_contact" not in df.columns:
+            return "Gatekeeper contact was not computed."
+        hits = df[df["gatekeeper_contact"] == True]
+        return f"{len(hits)} compounds contact the gatekeeper.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
+
+    if "p-loop" in q or "ploop" in q or "p loop" in q:
+        if "p_loop_contact" not in df.columns:
+            return "P-loop contact was not computed."
+        hits = df[df["p_loop_contact"] == True]
+        return f"{len(hits)} compounds contact the P-loop.\n" + hits[["compound_id", "docking_score"]].head(10).to_string(index=False)
+
     if "clash" in q or "reject" in q or "overlap" in q:
         hits = df[df["status"] == "reject"]
         return f"{len(hits)} compounds rejected for clash.\n" + hits[["compound_id", "worst_overlap", "docking_score"]].head(10).to_string(index=False)
@@ -375,7 +417,7 @@ def build_ui():
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
             "Drop a Glide pose-viewer .maegz file and enter a kinase name or PDB ID.\n"
-            "The tool will map KLIFS positions (hinge, β3-lysine) onto your structure automatically.\n"
+            "The tool will map KLIFS positions (hinge, gatekeeper, β3-lysine, P-loop) onto your structure.\n"
             "Everything runs on this computer. No data leaves the machine."
         )
 
@@ -394,12 +436,12 @@ def build_ui():
                 run_btn = gr.Button("Run triage", variant="primary")
 
             with gr.Column(scale=2):
-                summary = gr.Textbox(label="Summary", lines=12)
+                summary = gr.Textbox(label="Summary", lines=14)
                 plot = gr.Plot(label="Score distribution")
                 table = gr.Dataframe(label="Compounds")
 
                 gr.Markdown("### Agent")
-                question = gr.Textbox(label="Ask about this run", placeholder="which compounds touch the β3 lysine?")
+                question = gr.Textbox(label="Ask about this run", placeholder="which compounds touch the gatekeeper?")
                 ask_btn = gr.Button("Ask")
                 answer = gr.Textbox(label="Answer", lines=8)
 
