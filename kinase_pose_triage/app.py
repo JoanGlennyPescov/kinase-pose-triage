@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import re
 import tempfile
 from pathlib import Path
@@ -218,20 +219,45 @@ def _to_sdf(path: Path) -> Path:
 
     writer = Chem.SDWriter(str(tmp))
     written = 0
-    for mol in suppl:
-        if mol is None:
-            continue
-        try:
-            # Clear all stereo information to avoid bad stereo bond errors
-            for atom in mol.GetAtoms():
-                atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-            for bond in mol.GetBonds():
-                bond.SetStereo(Chem.BondStereo.STEREONONE)
-            writer.write(mol)
-            written += 1
-        except Exception:
-            continue
-    writer.close()
+    skipped = 0
+    # RDKit raises "bad stereo bond" from the supplier itself, before the
+    # molecule is returned. A normal for-loop lets that kill the whole file.
+    # A few poses in a Glide export do this. Skip them and keep going.
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    saved_err = os.dup(2)
+    os.dup2(devnull, 2)
+    try:
+        it = iter(suppl)
+        stalled = 0
+        while True:
+            try:
+                mol = next(it)
+                stalled = 0
+            except StopIteration:
+                break
+            except Exception:
+                skipped += 1
+                stalled += 1
+                if stalled > 25:
+                    break
+                continue
+            if mol is None:
+                continue
+            try:
+                for atom in mol.GetAtoms():
+                    atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                for bond in mol.GetBonds():
+                    bond.SetStereo(Chem.BondStereo.STEREONONE)
+                writer.write(mol)
+                written += 1
+            except Exception:
+                skipped += 1
+                continue
+    finally:
+        os.dup2(saved_err, 2)
+        os.close(saved_err)
+        os.close(devnull)
+        writer.close()
     if written == 0:
         raise RuntimeError("No molecules could be written from the Maestro file")
     return tmp
