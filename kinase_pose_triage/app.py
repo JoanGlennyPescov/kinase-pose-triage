@@ -28,7 +28,7 @@ def lookup_kinase_name(name: str) -> str:
     """Look up a kinase by name/gene in KLIFS and return pocket landmark info."""
     name = (name or "").strip().upper()
     if not name:
-        return "Enter a kinase name (e.g. BUB1B or EGFR)."
+        return "Enter a kinase name."
     try:
         req = Request(f"{KLIFS_API}/kinase_names", headers={"Accept": "application/json"})
         with urlopen(req, timeout=20) as r:
@@ -44,7 +44,6 @@ def lookup_kinase_name(name: str) -> str:
     if not matches:
         return f"No kinase named '{name}' found in KLIFS."
 
-    # Prefer human
     human = [k for k in matches if str(k.get("species", "")).lower() == "human"]
     chosen = human[0] if human else matches[0]
 
@@ -111,6 +110,7 @@ def extract_receptor_residues(path: Path) -> list[int] | None:
 
 
 def _to_sdf(path: Path) -> Path:
+    """Convert .maegz/.mae to SDF, skipping molecules that cause stereo-bond errors."""
     if path.suffix.lower() in {".sdf", ".sdfgz"}:
         return path
     tmp = Path(tempfile.mkstemp(suffix=".sdf")[1])
@@ -119,12 +119,23 @@ def _to_sdf(path: Path) -> Path:
         mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
         with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
             f_out.write(f_in.read())
-    suppl = Chem.MaeMolSupplier(str(mae_path))
+
+    suppl = Chem.MaeMolSupplier(str(mae_path), sanitize=False, removeHs=False)
     writer = Chem.SDWriter(str(tmp))
+    written = 0
     for mol in suppl:
-        if mol is not None:
+        if mol is None:
+            continue
+        try:
+            # Clear problematic stereo information if present
+            Chem.AssignStereochemistry(mol, force=True, cleanIt=True)
             writer.write(mol)
+            written += 1
+        except Exception:
+            continue
     writer.close()
+    if written == 0:
+        raise RuntimeError("No molecules could be written from the Maestro file")
     return tmp
 
 
@@ -264,8 +275,8 @@ def build_ui():
     with gr.Blocks(title="Kinase pose triage") as demo:
         gr.Markdown("# Kinase pose triage")
         gr.Markdown(
-            "Drop a Glide pose-viewer file. Everything runs on this computer — no data leaves the machine.\n\n"
-            "**PDB ID is optional.** For kinases without a crystal structure (e.g. BUB1B), "
+            "Drop a Glide pose-viewer file. Everything runs on this computer. No data leaves the machine.\n\n"
+            "**PDB ID is optional.** For kinases without a crystal structure, "
             "enter the kinase name to see the KLIFS gatekeeper / hinge / lysine residues."
         )
 
@@ -275,7 +286,7 @@ def build_ui():
             with gr.Column(scale=1):
                 pose_file = gr.File(label="Pose-viewer file (.maegz preferred)", file_types=[".sdf", ".sdfgz", ".maegz", ".mae"])
                 protein_file = gr.File(label="Protein file used for docking (optional)", file_types=[".pdb", ".mae", ".maegz"])
-                kinase_name = gr.Textbox(label="Kinase name (optional)", placeholder="e.g. BUB1B or EGFR")
+                kinase_name = gr.Textbox(label="Kinase name (optional)", placeholder="e.g. EGFR")
                 lookup_kinase_btn = gr.Button("Look up in KLIFS")
                 kinase_info = gr.Textbox(label="KLIFS info", lines=8)
                 pdb_id = gr.Textbox(label="Receptor PDB ID (optional)", placeholder="e.g. 6F7B")
