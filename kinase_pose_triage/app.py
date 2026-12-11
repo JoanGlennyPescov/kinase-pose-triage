@@ -34,11 +34,9 @@ THREE_TO_ONE = {
 
 
 def get_available_chains(identifier: str) -> str:
-    """Return available chains if the identifier looks like a PDB ID."""
     identifier = (identifier or "").strip()
     if not identifier:
         return "Enter a PDB ID or kinase name first."
-    # Only try if it looks like a PDB ID (4 characters, alphanumeric)
     if len(identifier) == 4 and identifier.isalnum():
         pdb_id = identifier.lower()
         try:
@@ -238,7 +236,6 @@ def run_triage(pose_file, identifier: str, chain: str):
     pocket = None
     source = "none"
 
-    # Detect if it looks like a PDB ID (4 alphanumeric characters)
     is_pdb = len(identifier) == 4 and identifier.isalnum()
 
     if is_pdb:
@@ -255,7 +252,6 @@ def run_triage(pose_file, identifier: str, chain: str):
         except Exception as exc:
             return f"KLIFS PDB lookup failed: {exc}", None, None, None
     elif identifier:
-        # Treat as kinase name
         seq_data = extract_sequence(path)
         klifs_pocket = get_klifs_pocket(identifier)
         if seq_data and klifs_pocket:
@@ -359,7 +355,13 @@ def build_ui():
 
         with gr.Row():
             with gr.Column(scale=1):
-                pose_file = gr.File(label="Pose-viewer file (.maegz only)", file_types=[".maegz"])
+                pose_file = gr.File(
+                    label="Docking Output File",
+                    file_types=[".maegz"],
+                    file_count="single",
+                )
+                gr.Markdown("Upload docking results  
+**Schrödinger Maestro (.maegz)**")
                 identifier = gr.Textbox(
                     label="Kinase name or PDB ID",
                     placeholder="e.g. 6F7B or BUB1B",
