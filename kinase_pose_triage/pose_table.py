@@ -1,26 +1,4 @@
-"""One row per compound, so selection becomes sorting instead of inspection.
-
-The tool does not tell you which compound to take forward. Nothing tested here
-predicts molecular-dynamics stability, and a composite score would assert a
-weighting no one has validated. What it does is answer, for every pose at once,
-the questions you would otherwise answer by rotating each one in Maestro:
-does it clash and where, what does it touch, does the hinge contact look
-chemically sensible, and what is the compound.
-
-You then sort by whichever of those you care about.
-
-Columns fall into two groups. The pose columns say whether to trust this
-docking result. The compound columns say whether you would want the molecule.
-
-Physicochemical properties are computed here with RDKit for every compound and
-the values in the file are ignored, for two reasons. Glide does not calculate
-them: they are inherited from library preparation, so in one benchmark set
-they were present in some runs and wholly absent in others purely because two
-libraries were prepared differently. And QikProp clogP and RDKit Crippen clogP
-disagree by up to a full log unit, so filling only the gaps would leave a
-column holding two different scales. Epik fields cannot be recomputed without
-Epik and are passed through when present, left empty when not.
-"""
+"""One row per compound, so selection becomes sorting instead of inspection."""
 
 from __future__ import annotations
 
@@ -103,13 +81,11 @@ def read_v3000_coordinates(block: str):
 
 @dataclass
 class PocketResidues:
-    """Residue numbers of the conserved positions, in the receptor's numbering."""
-
     hinge: tuple[int, ...] = ()
     gatekeeper: int | None = None
     beta3_lysine: int | None = None
     dfg: tuple[int, ...] = ()
-    p_loop: tuple[int, ...] = ()   # KLIFS positions 4-9
+    p_loop: tuple[int, ...] = ()
 
 
 @dataclass
@@ -124,12 +100,15 @@ class PoseRow:
     n_atoms_over_0_6: int | None = None
     pose_spread: float | None = None
     hinge_contact: bool | None = None
+    hinge_n_residues: int | None = None
     hinge_hbonds: str | None = None
     hinge_nonpolar_pct: float | None = None
     gatekeeper_contact: bool | None = None
     beta3_lys_contact: bool | None = None
     dfg_contact: bool | None = None
+    dfg_n_residues: int | None = None
     p_loop_contact: bool | None = None
+    p_loop_n_residues: int | None = None
     contact_residues: str | None = None
     n_contact_residues: int | None = None
     evdw: float | None = None
@@ -175,6 +154,7 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
     hbonds: list[str] = []
     hinge = set(pocket.hinge)
     p_loop = set(pocket.p_loop)
+    dfg = set(pocket.dfg)
 
     for i in heavy:
         atom = mol.GetAtomWithIdx(i)
@@ -208,12 +188,18 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
 
     hinge_total = hinge_nonpolar + hinge_polar
     ranked = sorted(residues.items(), key=lambda kv: -kv[1])
+
+    hinge_contacted = [r for r in hinge if str(r) in residues]
+    p_loop_contacted = [r for r in p_loop if str(r) in residues]
+    dfg_contacted = [r for r in dfg if str(r) in residues]
+
     return {
         "worst_overlap": round(worst[0], 3),
         "clash_ligand_atom": worst[1],
         "clash_residue": worst[2],
         "n_atoms_over_0_6": n_over_06,
-        "hinge_contact": hinge_total > 0 if hinge else None,
+        "hinge_contact": len(hinge_contacted) > 0 if hinge else None,
+        "hinge_n_residues": len(hinge_contacted) if hinge else None,
         "hinge_hbonds": ";".join(hbonds) if hbonds else None,
         "hinge_nonpolar_pct": (round(hinge_nonpolar / hinge_total, 3)
                                if hinge_total else None),
@@ -221,10 +207,10 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
                                if pocket.gatekeeper else None),
         "beta3_lys_contact": (str(pocket.beta3_lysine) in residues
                               if pocket.beta3_lysine else None),
-        "dfg_contact": (any(str(d) in residues for d in pocket.dfg)
-                        if pocket.dfg else None),
-        "p_loop_contact": (any(str(p) in residues for p in p_loop)
-                           if p_loop else None),
+        "dfg_contact": len(dfg_contacted) > 0 if dfg else None,
+        "dfg_n_residues": len(dfg_contacted) if dfg else None,
+        "p_loop_contact": len(p_loop_contacted) > 0 if p_loop else None,
+        "p_loop_n_residues": len(p_loop_contacted) if p_loop else None,
         "contact_residues": ";".join(t for t, _ in ranked[:12]),
         "n_contact_residues": len(residues),
         "_residue_set": frozenset(residues),
@@ -257,10 +243,7 @@ def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None):
     keep = rz != 1
     rz, rp = rz[keep], rp[keep]
     if receptor_residues is None:
-        raise ValueError(
-            "receptor residue numbers are required; supply them from a KLIFS "
-            "pocket mapping or a receptor structure file"
-        )
+        raise ValueError("receptor residue numbers are required")
     rres = np.asarray(receptor_residues)[: len(rz)]
     tree = cKDTree(rp)
 
@@ -320,14 +303,13 @@ def write_csv(rows, out) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("posefile", help="pose-viewer file (.sdf, .sdfgz)")
-    ap.add_argument("--hinge", help="hinge residue numbers, comma separated")
+    ap.add_argument("posefile")
+    ap.add_argument("--hinge")
     ap.add_argument("--gatekeeper", type=int)
     ap.add_argument("--beta3-lysine", type=int)
-    ap.add_argument("--dfg", help="DFG residue numbers, comma separated")
-    ap.add_argument("--p-loop", help="P-loop residue numbers, comma separated")
-    ap.add_argument("--residues", required=True,
-                    help="file of receptor residue numbers, one per heavy atom")
+    ap.add_argument("--dfg")
+    ap.add_argument("--p-loop")
+    ap.add_argument("--residues", required=True)
     ap.add_argument("--top", type=int)
     ap.add_argument("-o", "--out", default="-")
     args = ap.parse_args(argv)
@@ -347,7 +329,6 @@ def main(argv=None) -> int:
     finally:
         if out is not sys.stdout:
             out.close()
-    print(f"{len(rows)} compounds", file=sys.stderr)
     return 0
 
 
