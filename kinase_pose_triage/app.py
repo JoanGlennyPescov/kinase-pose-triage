@@ -202,19 +202,31 @@ def extract_receptor_residues(path: Path) -> list[int] | None:
 
 
 def _to_sdf(path: Path) -> Path:
+    """Convert .maegz to SDF, aggressively skipping any molecule that causes errors."""
     tmp = Path(tempfile.mkstemp(suffix=".sdf")[1])
     mae_path = Path(tempfile.mkstemp(suffix=".mae")[1])
-    with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
-        f_out.write(f_in.read())
+    try:
+        with gzip.open(path, "rb") as f_in, open(mae_path, "wb") as f_out:
+            f_out.write(f_in.read())
+    except Exception as e:
+        raise RuntimeError(f"Could not decompress .maegz: {e}")
 
-    suppl = Chem.MaeMolSupplier(str(mae_path), sanitize=False, removeHs=False)
+    try:
+        suppl = Chem.MaeMolSupplier(str(mae_path), sanitize=False, removeHs=False)
+    except Exception as e:
+        raise RuntimeError(f"Could not open Maestro file: {e}")
+
     writer = Chem.SDWriter(str(tmp))
     written = 0
     for mol in suppl:
         if mol is None:
             continue
         try:
-            Chem.AssignStereochemistry(mol, force=True, cleanIt=True)
+            # Clear all stereo information to avoid bad stereo bond errors
+            for atom in mol.GetAtoms():
+                atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            for bond in mol.GetBonds():
+                bond.SetStereo(Chem.BondStereo.STEREONONE)
             writer.write(mol)
             written += 1
         except Exception:
@@ -321,7 +333,6 @@ def run_triage(pose_file, identifier: str, chain: str):
         f"Docking score range: {score_txt}",
     ]
 
-    # Show compounds with contact counts
     contact_cols = ["hinge_contact", "gatekeeper_contact", "beta3_lys_contact", "p_loop_contact"]
     if any(c in df.columns for c in contact_cols):
         lines.append("")
