@@ -23,10 +23,13 @@ and the Epik state penalty in the same row shows when that state was unusual.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
-from rdkit import Chem
+from rdkit import Chem, RDConfig
+from rdkit.Chem import ChemicalFeatures
 
 DONOR_ACCEPTOR_MAX = 3.5
 DONOR_ANGLE_MIN = 90.0
@@ -65,25 +68,48 @@ def _angle(a, b, c) -> float | None:
     return float(np.degrees(np.arccos(cosine)))
 
 
+@lru_cache(maxsize=1)
+def _feature_factory():
+    return ChemicalFeatures.BuildFeatureFactory(
+        os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef"))
+
+
+def attached_hydrogens(atom) -> int:
+    """Hydrogens on an atom, whether implicit or drawn in.
+
+    A prepared pose file carries explicit hydrogens, and GetTotalNumHs alone
+    reports zero for those.
+    """
+    return atom.GetTotalNumHs() + sum(
+        1 for n in atom.GetNeighbors() if n.GetAtomicNum() == 1)
+
+
 def ligand_donors_acceptors(mol: Chem.Mol) -> tuple[set[int], set[int]]:
-    """Heavy-atom donor and acceptor indices, from the molecule as prepared."""
-    donors, acceptors = set(), set()
-    for atom in mol.GetAtoms():
-        z = atom.GetAtomicNum()
-        if z not in (7, 8):
-            continue
-        # Count hydrogens whether they are implicit or drawn in. A prepared
-        # pose file carries explicit hydrogens, and GetTotalNumHs alone
-        # reports zero for those, which would turn every amide NH into an
-        # acceptor.
-        attached_h = atom.GetTotalNumHs() + sum(
-            1 for n in atom.GetNeighbors() if n.GetAtomicNum() == 1)
-        if attached_h:
-            donors.add(atom.GetIdx())
-        if z == 8:
-            acceptors.add(atom.GetIdx())
-        elif z == 7 and attached_h == 0 and atom.GetFormalCharge() <= 0:
-            acceptors.add(atom.GetIdx())
+    """Heavy-atom donor and acceptor indices.
+
+    Acceptors come from RDKit's own feature definitions, because having no
+    hydrogen does not make a nitrogen an acceptor. An amide nitrogen has its
+    lone pair delocalised into the carbonyl and accepts nothing, so counting
+    hydrogens alone would invent hinge bonds for every tertiary amide.
+
+    Donors are the ones carrying a hydrogen. That test is used rather than the
+    feature definitions, which mark some nitrogens as donors when they have no
+    hydrogen to donate.
+    """
+    donors = {atom.GetIdx() for atom in mol.GetAtoms()
+              if atom.GetAtomicNum() in (7, 8) and attached_hydrogens(atom)}
+    acceptors: set[int] = set()
+    try:
+        for feature in _feature_factory().GetFeaturesForMol(mol):
+            if feature.GetFamily() == "Acceptor":
+                acceptors.update(
+                    i for i in feature.GetAtomIds()
+                    if mol.GetAtomWithIdx(i).GetAtomicNum() in (7, 8))
+    except Exception:
+        # Without the definitions, fall back to oxygens only, which is the
+        # conservative half of the rule rather than the permissive one.
+        acceptors = {atom.GetIdx() for atom in mol.GetAtoms()
+                     if atom.GetAtomicNum() == 8}
     return donors, acceptors
 
 

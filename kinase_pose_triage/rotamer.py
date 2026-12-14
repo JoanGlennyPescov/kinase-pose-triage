@@ -174,7 +174,7 @@ def classify(res_atoms, res_names, res_z, hit_local, lig_z, lig_p,
     fixed_sum = (moved_radii[:, None] + fixed_radii[None, :]
                  if fixed_radii.size else None)
     kept_before = _polar_partners(res_z, res_names, moved_all, other_z, other_p,
-                                  res_atoms)
+                                  res_atoms, lig_z, lig_p)
 
     angles = np.deg2rad(np.arange(0, 360, step_deg))
     for combo in itertools.product(angles, repeat=len(chis)):
@@ -195,7 +195,7 @@ def classify(res_atoms, res_names, res_z, hit_local, lig_z, lig_p,
         # A move that drops a polar contact the side chain was making is not
         # free, so it does not count as an escape.
         kept_after = _polar_partners(res_z, res_names, moved_all,
-                                     other_z, other_p, pts)
+                                     other_z, other_p, pts, lig_z, lig_p)
         if kept_before - kept_after:
             continue
         deg = [int(round(np.rad2deg(a))) for a in combo]

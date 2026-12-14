@@ -310,3 +310,110 @@ def test_no_rotation_needed_when_nothing_overlaps():
         assert set(detail.split("[")[1].split("]")[0].split(", ")) == {"0"}
     else:
         assert "within reach" in detail
+
+
+# --- regressions found by review of the 1.2 diff --------------------------
+
+@pytest.mark.parametrize("smiles,label", [
+    ("CN(C)C=O", "N,N-dimethylformamide"),
+    ("CC(=O)N(C)C", "N,N-dimethylacetamide"),
+])
+def test_tertiary_amide_nitrogen_is_not_an_acceptor(smiles, label):
+    """Having no hydrogen does not make a nitrogen an acceptor.
+
+    An amide nitrogen's lone pair is delocalised into the carbonyl. Counting
+    hydrogens alone called these acceptors and would invent hinge bonds for
+    every tertiary amide in a library.
+    """
+    mol = _mol(smiles)
+    donors, acceptors = hbond.ligand_donors_acceptors(mol)
+    nitrogen = next(a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 7)
+    assert nitrogen not in acceptors, label
+    assert nitrogen not in donors, label
+
+
+def test_pyridine_nitrogen_is_an_acceptor():
+    mol = _mol("c1ccncc1")
+    _donors, acceptors = hbond.ligand_donors_acceptors(mol)
+    nitrogen = next(a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 7)
+    assert nitrogen in acceptors
+
+
+def test_pyrrole_nitrogen_donates_and_does_not_accept():
+    mol = _mol("c1cc[nH]c1")
+    donors, acceptors = hbond.ligand_donors_acceptors(mol)
+    nitrogen = next(a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 7)
+    assert nitrogen in donors
+    assert nitrogen not in acceptors
+
+
+def test_only_the_reaction_centre_is_a_warhead_atom():
+    """The carbonyl carbon of an acrylamide does not react with cysteine."""
+    mol = _mol("C=CC(=O)Nc1ccccc1")
+    found = covalent.warhead_atoms(mol)
+    assert len(found) == 1
+    idx = next(iter(found))
+    atom = mol.GetAtomWithIdx(idx)
+    heavy_neighbours = [n for n in atom.GetNeighbors() if n.GetAtomicNum() != 1]
+    # The beta carbon: terminal CH2, one heavy neighbour, no oxygen on it.
+    assert len(heavy_neighbours) == 1
+    assert all(n.GetAtomicNum() == 6 for n in heavy_neighbours)
+
+
+def test_chloroacetamide_centre_is_the_carbon_bearing_the_leaving_group():
+    mol = _mol("ClCC(=O)Nc1ccccc1")
+    found = covalent.warhead_atoms(mol)
+    assert len(found) == 1
+    atom = mol.GetAtomWithIdx(next(iter(found)))
+    assert any(n.GetSymbol() == "Cl" for n in atom.GetNeighbors())
+
+
+def test_rotation_that_drops_a_ligand_hydrogen_bond_is_not_an_escape():
+    """A side chain cannot escape for free if it was holding the ligand.
+
+    CG clashes with a ligand carbon and OD1, on the same side chain, is
+    hydrogen bonded to a ligand oxygen. Every rotation that clears the clash
+    swings OD1 out of range of its partner, so clearing costs a bond. The same
+    geometry with the partner removed escapes, which isolates the check: the
+    only difference between the two calls is whether a bond is at stake.
+    """
+    names = ["N", "CA", "C", "O", "CB", "CG", "OD1"]
+    z = np.array([7, 6, 6, 8, 6, 6, 8])
+    p = np.array([
+        [-1.20, 0.80, 0.00],
+        [0.00, 0.00, 0.00],
+        [1.25, 0.85, 0.00],
+        [1.25, 2.07, 0.00],
+        [0.00, -1.53, 0.00],
+        [1.42, -2.06, 0.20],     # CG, the clashing atom
+        [1.50, -3.58, 0.30],     # OD1, hydrogen bonded to the ligand
+    ])
+    clash_at = np.array([3.00, -2.06, 0.42])    # 1.6 A from CG
+    partner = np.array([4.05, -3.58, 0.81])     # 2.6 A from OD1
+    other_z = np.array([6])
+    other_p = np.array([[60.0, 0.0, 0.0]])
+
+    free, _ = rotamer.classify(p.copy(), names, z, 5,
+                               np.array([6]), np.array([clash_at]),
+                               other_z, other_p)
+    held, _ = rotamer.classify(p.copy(), names, z, 5,
+                               np.array([6, 8]), np.array([clash_at, partner]),
+                               other_z, other_p)
+    assert free == "escapable", "with nothing to lose the side chain can move"
+    assert held == "blocked", (
+        "dropping a ligand hydrogen bond must not count as a free escape")
+
+
+def test_ligand_polar_contacts_reach_the_preservation_check():
+    """The ligand must actually be passed in, not just supported."""
+    names = ["N", "CA", "C", "O", "CB", "OG1", "CG2"]
+    z = np.array([7, 6, 6, 8, 6, 8, 6])
+    p = np.array([
+        [-1.20, 0.80, 0.00], [0.00, 0.00, 0.00], [1.25, 0.85, 0.00],
+        [1.25, 2.07, 0.00], [0.00, -1.53, 0.00], [1.40, -2.00, 0.00],
+        [-0.70, -2.00, 1.20],
+    ])
+    found = rotamer._polar_partners(
+        z, names, [4, 5, 6], np.array([6]), np.array([[60.0, 0.0, 0.0]]), p,
+        np.array([8]), np.array([[4.20, -2.00, 0.00]]))
+    assert (5, ("lig", 0)) in found

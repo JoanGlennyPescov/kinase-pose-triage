@@ -83,7 +83,33 @@ and the hinge hydrogen bonds cannot be determined, which an end-to-end run made
 plain: unit tests passed while two of the six measures never ran. `--covalent`
 switches on covalent mode.
 
+Matching elements in matching order means the names line up, not that the file
+is the same structure. Borrowing names across two frames of one prepared
+receptor is legitimate and the tool allows it, but it now says so rather than
+passing silently, since a genuinely different protein that happened to match
+would otherwise go unmentioned.
+
 ### Fixed
+
+Three chemistry errors, each found by reading the code rather than by a failing
+test, and each now covered by one.
+
+A nitrogen with no hydrogen on it was treated as a hydrogen-bond acceptor. An
+amide nitrogen has its lone pair delocalised into the carbonyl and accepts
+nothing, so every tertiary amide in a library could have been credited with
+hinge bonds it does not make. Acceptors now come from RDKit's own feature
+definitions. Donors stay on the hydrogen count, because those definitions mark
+some nitrogens as donors when they have no hydrogen to donate.
+
+The rotamer scan's check that an escape does not cost an existing hydrogen bond
+was never given the ligand, only the rest of the receptor. A side chain could
+rotate away, drop the bond holding the ligand, and still be called escapable,
+which is the one thing the check existed to prevent.
+
+Covalent warhead matching flagged every carbon of the matched group as a
+reaction centre, so an acrylamide's carbonyl and alpha carbons were eligible for
+the clash exemption alongside the beta carbon that actually reacts. Only the
+atom a thiol attacks is flagged now.
 
 `--top` was applied after every measure had been computed for every compound in
 the file, so a library-sized run measured thousands of compounds in order to

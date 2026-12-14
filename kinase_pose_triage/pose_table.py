@@ -314,6 +314,16 @@ def receptor_atom_names(path):
     return np.array(z), meta
 
 
+def receptor_coordinates(path):
+    """Heavy-atom coordinates of the receptor in a Maestro file."""
+    from .read_maestro import split_pose_viewer
+
+    receptor, _rest = split_pose_viewer(Path(path))
+    return np.array([
+        [float(a["r_m_x_coord"]), float(a["r_m_y_coord"]), float(a["r_m_z_coord"])]
+        for a in receptor.atoms if int(a.get("i_m_atomic_number") or 0) != 1])
+
+
 def _heavy(mol):
     conf = mol.GetConformer()
     idx = [i for i in range(mol.GetNumAtoms())
@@ -533,6 +543,24 @@ def main(argv=None) -> int:
                 f"{args.posefile}: {rz.size} heavy atoms against "
                 f"{pose_z.size}, or a different element order. Residue names "
                 "would be attached to the wrong atoms.")
+        # Matching elements in matching order means the names line up, not
+        # that this is the same structure. Two frames of one prepared receptor
+        # look identical here and borrowing names across them is fine, which
+        # is why this is said rather than refused. A large deviation is still
+        # worth knowing about, since a genuinely different protein that
+        # happened to match would be silent otherwise.
+        all_z, all_p = read_v3000_coordinates(
+            _open_text(Path(args.posefile)).split("$$$$")[0])
+        pose_p = all_p[all_z != 1]
+        rec_p = receptor_coordinates(args.receptor)
+        moved = (float(np.abs(rec_p - pose_p).max())
+                 if rec_p.shape == pose_p.shape else None)
+        if moved is not None and moved > 0.001:
+            print(f"note: {Path(args.receptor).name} is a different "
+                  f"conformation of the same prepared receptor, up to "
+                  f"{moved:.2f} A from the one in the pose file. Residue and "
+                  "atom names still apply; coordinates come from the pose "
+                  "file.", file=sys.stderr)
         residues = [m[0] for m in meta]
     elif args.residues:
         residues = [int(x) for x in Path(args.residues).read_text().split()]

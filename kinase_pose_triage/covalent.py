@@ -32,19 +32,26 @@ BOND_MIN = 1.6
 BOND_MAX = 2.2
 CYS_SG = "SG"
 
-# Electrophiles common in covalent kinase inhibitors. The mapped atom is the
-# carbon attacked by the thiol.
+# Electrophiles common in covalent kinase inhibitors, each with the positions
+# in its own pattern that a thiol actually attacks. Flagging every carbon in
+# the match would hand the clash exemption to the carbonyl carbon and the alpha
+# carbon as well, neither of which reacts, so a bad contact anywhere on the
+# warhead would be forgiven.
+#
+# For a Michael acceptor that position is the beta carbon. For an alpha-halo
+# carbonyl it is the carbon bearing the leaving group. A three-membered ring
+# opens at either carbon, so both count.
 WARHEADS = {
-    "acrylamide": "[CX3](=[OX1])[CH]=[CH2]",
-    "vinyl_sulfone": "[SX4](=[OX1])(=[OX1])[CH]=[CH2]",
-    "propiolamide": "[CX3](=[OX1])C#C",
-    "chloroacetamide": "[CX3](=[OX1])[CH2][Cl]",
-    "fluoroacetamide": "[CX3](=[OX1])[CH2][F]",
-    "alpha_halo_ketone": "[CX3](=[OX1])[CH2][Cl,Br,I]",
-    "epoxide": "[CX4]1[OX2][CX4]1",
-    "aziridine": "[CX4]1[NX3][CX4]1",
-    "cyanoacrylamide": "[CX3](=[OX1])C(=[CH2])C#N",
-    "nitrile": "[CX2]#[NX1]",
+    "acrylamide": ("[CX3](=[OX1])[CH]=[CH2]", (3,)),
+    "vinyl_sulfone": ("[SX4](=[OX1])(=[OX1])[CH]=[CH2]", (4,)),
+    "propiolamide": ("[CX3](=[OX1])C#C", (3,)),
+    "chloroacetamide": ("[CX3](=[OX1])[CH2][Cl]", (2,)),
+    "fluoroacetamide": ("[CX3](=[OX1])[CH2][F]", (2,)),
+    "alpha_halo_ketone": ("[CX3](=[OX1])[CH2][Cl,Br,I]", (2,)),
+    "epoxide": ("[CX4]1[OX2][CX4]1", (0, 2)),
+    "aziridine": ("[CX4]1[NX3][CX4]1", (0, 2)),
+    "cyanoacrylamide": ("[CX3](=[OX1])C(=[CH2])C#N", (3,)),
+    "nitrile": ("[CX2]#[NX1]", (0,)),
 }
 
 
@@ -61,14 +68,23 @@ class CovalentContact:
 
 
 def warhead_atoms(mol: Chem.Mol) -> dict[int, str]:
-    """Ligand atom index to the warhead it belongs to."""
+    """Reaction centres only: the atom a thiol attacks, to the warhead's name.
+
+    Not every atom of the matched group. A carbonyl carbon belongs to an
+    acrylamide but does not react with cysteine, and giving it the clash
+    exemption would forgive a bad contact that has nothing to do with the
+    chemistry.
+    """
     found: dict[int, str] = {}
-    for name, smarts in WARHEADS.items():
+    for name, (smarts, reactive) in WARHEADS.items():
         pattern = Chem.MolFromSmarts(smarts)
         if pattern is None:
             continue
         for match in mol.GetSubstructMatches(pattern):
-            for idx in match:
+            for position in reactive:
+                if position >= len(match):
+                    continue
+                idx = match[position]
                 if mol.GetAtomWithIdx(idx).GetAtomicNum() == 6:
                     found.setdefault(idx, name)
     return found
