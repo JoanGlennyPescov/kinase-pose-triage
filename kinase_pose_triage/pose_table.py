@@ -16,6 +16,8 @@ from scipy.spatial import cKDTree
 from rdkit import Chem, RDLogger
 from rdkit.Chem import Crippen, Descriptors, rdMolDescriptors
 
+from . import burial, covalent, hbond, poses, rotamer
+
 RDLogger.DisableLog("rdApp.*")
 
 POLAR_ELEMENTS = {7, 8}
@@ -79,6 +81,17 @@ def read_v3000_coordinates(block: str):
     return np.array(z), np.array(xyz)
 
 
+CLASH_FLOOR = 0.80
+"""Overlap at or below this is never a reason to reject anything.
+
+Above it the overlap is not a score either. It is a question, answered by
+kinase_pose_triage.rotamer: backbone, blocked, or escapable. Only the first two
+reject a compound. Measured against 11 molecular dynamics runs, the overlap on
+its own had no relationship with whether a pose survived, so it is used as a
+floor and nothing more.
+"""
+
+
 @dataclass
 class PocketResidues:
     hinge: tuple[int, ...] = ()
@@ -97,8 +110,28 @@ class PoseRow:
     worst_overlap: float | None = None
     clash_ligand_atom: str | None = None
     clash_residue: str | None = None
+    clash_residue_atom: str | None = None
+    clash_tier: str | None = None
+    clash_detail: str | None = None
+    clash_on_hinge_fragment: bool | None = None
+    rejected: bool | None = None
+    reject_reason: str | None = None
     n_atoms_over_0_6: int | None = None
     pose_spread: float | None = None
+    top_cluster_fraction: float | None = None
+    n_binding_modes: int | None = None
+    score_gap: float | None = None
+    rmsd_to_second_mode: float | None = None
+    mean_pairwise_rmsd: float | None = None
+    contact_agreement: float | None = None
+    buried_fraction: float | None = None
+    sasa_free: float | None = None
+    sasa_bound: float | None = None
+    exposed_heavy_atoms: int | None = None
+    hinge_hbond_count: int | None = None
+    hinge_backbone_hbond_count: int | None = None
+    shortest_hinge_hbond: float | None = None
+    covalent_candidate: str | None = None
     hinge_contact: bool | None = None
     hinge_n_residues: int | None = None
     hinge_hbonds: str | None = None
@@ -147,7 +180,7 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
     conf = mol.GetConformer()
     heavy = [i for i in range(mol.GetNumAtoms())
              if mol.GetAtomWithIdx(i).GetAtomicNum() != 1]
-    worst = (0.0, None, None)
+    worst = (0.0, None, None, None, None)
     n_over_06 = 0
     residues: dict[str, float] = {}
     hinge_nonpolar = hinge_polar = 0
@@ -182,7 +215,7 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
                 continue
             overlap = _radius(z) + _radius(int(rz[q])) - d
             if overlap > worst[0]:
-                worst = (overlap, name, tag)
+                worst = (overlap, name, tag, i, q)
             if overlap > 0.60:
                 n_over_06 += 1
 
@@ -214,6 +247,8 @@ def contact_profile(mol, rz, rp, rres, tree, pocket: PocketResidues) -> dict:
         "contact_residues": ";".join(t for t, _ in ranked[:12]),
         "n_contact_residues": len(residues),
         "_residue_set": frozenset(residues),
+        "_clash_ligand_index": worst[3],
+        "_clash_receptor_index": worst[4],
     }
 
 
@@ -231,7 +266,103 @@ def pose_spread(residue_sets) -> float | None:
     return round(float(np.mean(distances)), 3) if distances else None
 
 
-def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None):
+def _clash_verdict(profile, pocket, rz, rp, receptor_atom_meta, lz, lp):
+    """Turn an overlap into backbone / blocked / escapable, or nothing at all."""
+    overlap = profile["worst_overlap"] or 0.0
+    if overlap <= CLASH_FLOOR:
+        return "none", f"worst overlap {overlap:.3f} is at or under the floor", None
+    q = profile.get("_clash_receptor_index")
+    if q is None or receptor_atom_meta is None:
+        return "unknown", "receptor atom names needed to judge this clash", None
+    resnum, aname, _resname = receptor_atom_meta[q]
+    idx = [j for j, m in enumerate(receptor_atom_meta) if m[0] == resnum]
+    own = set(idx)
+    others = [j for j in range(len(receptor_atom_meta)) if j not in own]
+    tier, detail = rotamer.classify(
+        rp[idx].copy(), [receptor_atom_meta[j][1] for j in idx], rz[idx],
+        idx.index(q), lz, lp, rz[others], rp[others])
+    return tier, detail, aname
+
+
+def _heavy(mol):
+    conf = mol.GetConformer()
+    idx = [i for i in range(mol.GetNumAtoms())
+           if mol.GetAtomWithIdx(i).GetAtomicNum() != 1]
+    z = np.array([mol.GetAtomWithIdx(i).GetAtomicNum() for i in idx])
+    p = np.array([[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y,
+                   conf.GetAtomPosition(i).z] for i in idx])
+    return idx, z, p
+
+
+def _extra_measures(mol, entries, profiles, profile, pocket, rz, rp,
+                    receptor_atom_meta, clash_lig, clash_rec, covalent_mode):
+    """Pose agreement, burial, hinge bonds, clash verdict, covalent check."""
+    out: dict = {}
+    heavy_idx, lz, lp = _heavy(mol)
+
+    pa = poses.agreement([m for _, m, _ in entries],
+                         [s for s, _, _ in entries],
+                         [p["_residue_set"] for p in profiles])
+    out.update(top_cluster_fraction=pa.top_cluster_fraction,
+               n_binding_modes=pa.n_binding_modes,
+               score_gap=pa.score_gap,
+               rmsd_to_second_mode=pa.rmsd_to_second_mode,
+               mean_pairwise_rmsd=pa.mean_pairwise_rmsd,
+               contact_agreement=pa.contact_agreement)
+
+    out.update(burial.buried_fraction(lz, lp, rz, rp))
+
+    bonds = []
+    if receptor_atom_meta is not None and pocket.hinge:
+        bonds = hbond.hinge_hbonds(mol, lz, lp, rz, rp, receptor_atom_meta,
+                                   pocket.hinge)
+        backbone = [b for b in bonds if b.backbone]
+        out.update(hinge_hbond_count=len(bonds),
+                   hinge_backbone_hbond_count=len(backbone),
+                   shortest_hinge_hbond=(min(b.distance for b in bonds)
+                                         if bonds else None),
+                   hinge_hbonds=";".join(str(b) for b in bonds) or None)
+
+    covalent_contacts = []
+    if covalent_mode and receptor_atom_meta is not None:
+        covalent_contacts = covalent.candidate_bonds(
+            mol, lz, lp, rz, rp, receptor_atom_meta)
+        out["covalent_candidate"] = (";".join(str(c) for c in covalent_contacts)
+                                     or None)
+
+    forgiven = {(c.ligand_atom, c.residue) for c in covalent_contacts}
+    clash_atom = profile.get("clash_ligand_atom")
+    clash_res = profile.get("clash_residue")
+    if clash_atom and clash_res and (clash_atom, int(clash_res)) in forgiven:
+        out.update(clash_tier="covalent",
+                   clash_detail="short contact explained by a covalent warhead",
+                   rejected=False, reject_reason=None)
+        return out
+
+    tier, detail, aname = _clash_verdict(
+        {**profile, "_clash_receptor_index": clash_rec},
+        pocket, rz, rp, receptor_atom_meta, lz, lp)
+    out.update(clash_tier=tier, clash_detail=detail, clash_residue_atom=aname)
+
+    on_anchor = None
+    if clash_lig is not None and bonds:
+        anchors = {b.ligand_atom for b in bonds}
+        symbol = mol.GetAtomWithIdx(clash_lig).GetSymbol()
+        on_anchor = f"{symbol}{clash_lig + 1}" in anchors
+    out["clash_on_hinge_fragment"] = on_anchor
+
+    if tier == "backbone":
+        out.update(rejected=True, reject_reason="clash against backbone")
+    elif tier == "blocked":
+        out.update(rejected=True,
+                   reject_reason="clash against a side chain with no escape")
+    else:
+        out.update(rejected=False, reject_reason=None)
+    return out
+
+
+def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None,
+          receptor_atom_meta=None, covalent_mode=False):
     path = Path(path)
     records = [r for r in _open_text(path).split("$$$$") if r.strip()]
     if not records:
@@ -274,7 +405,17 @@ def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None):
         score, mol, record = entries[0]
         profile = dict(profiles[0])
         profile.pop("_residue_set")
+        clash_lig = profile.pop("_clash_ligand_index", None)
+        clash_rec = profile.pop("_clash_receptor_index", None)
         props = compound_properties(mol)
+
+        # The geometric hinge-bond list replaces the distance-only one.
+        extra = _extra_measures(
+            mol, entries, profiles, profile, pocket, rz, rp,
+            receptor_atom_meta, clash_lig, clash_rec, covalent_mode)
+        for key in extra:
+            profile.pop(key, None)
+
         row = PoseRow(
             compound_id=cid,
             pose_rank=1,
@@ -283,6 +424,7 @@ def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None):
             ligand_efficiency=(round(score / props["heavy_atoms"], 4)
                                if props["heavy_atoms"] else None),
             **profile,
+            **extra,
             **props,
             **{k: _prop(record, v) for k, v in GLIDE_TERMS.items()},
             **{k: _prop(record, v) for k, v in EPIK_TERMS.items()},

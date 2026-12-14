@@ -1,5 +1,88 @@
 # Changelog
 
+## 1.2 - 2026-12-14
+
+The overlap measurement stops being a score and becomes a floor, and five other
+measures are added alongside it. The change is forced by evidence: overlap at
+the docked pose was compared against molecular dynamics outcomes for eleven
+compound and receptor-frame pairs, and it had no useful relationship with
+whether the pose survived. The two compounds the 1.1 rule rejected both held
+for the full simulation. The one compound that left its site passed.
+
+Those simulations are part of the same unpublished dataset described in 1.1 and
+are not distributed here. The code added in this release is reproducible on any
+docking output.
+
+### Changed
+
+**Overlap no longer ranks compounds.** An overlap at or below 0.80 A is ignored.
+Above it, the question is whether the receptor could move out of the way, and
+`kinase_pose_triage.rotamer` answers it by rotating the clashing side chain
+about its chi bonds through a full scan and asking whether any position clears
+the ligand without creating a new contact or dropping a polar one it already
+made. The result is one of three: `backbone`, which no rotation can relieve;
+`blocked`, a side chain with nowhere to go; `escapable`, an artefact of docking
+into a rigid snapshot. Only the first two reject a compound.
+
+Rotations are exact rather than drawn from a rotamer library, since rotating
+about a bond axis preserves every bond length and angle. Only bonds that are
+bridges in the side-chain graph are rotated, so ring-internal bonds are left
+alone.
+
+One limit worth stating: the test holds the backbone fixed. For a residue in the
+glycine-rich loop, where the backbone is the thing that moves, a `blocked`
+verdict is not trustworthy.
+
+**Hinge hydrogen bonds are measured, not counted.** 1.1 counted hinge residues
+near the ligand, which scored a greasy carbon the same as a real bond. They are
+now donor-acceptor pairs at 3.5 A or under with both approach angles checked.
+Everything is computed from heavy atoms, because the hydrogens in a prepared
+docking file were placed by software rather than observed, and the angles are
+named in the code as heavy-atom approximations of directionality rather than as
+the donor-hydrogen-acceptor angle.
+
+### Added
+
+**Pose agreement.** Glide writes however many poses the run asked for, so every
+number here is a fraction or a count of distinct modes: the fraction of poses
+sharing the best pose's binding mode, how many modes there are, the score gap to
+the next mode and the distance to it. Modes come from symmetry-corrected
+heavy-atom RMSD without superposition, so poses are compared where they actually
+sit. The contact-set agreement from 1.1 is kept alongside it, because two poses
+can share interactions without sharing geometry and the difference matters.
+
+The top-cluster fraction says how consistent the sampling was. It is not a
+probability that the pose is right.
+
+**Buried fraction.** Solvent-accessible surface the ligand loses on binding, over
+the surface it has alone, by Shrake-Rupley on the complex.
+
+**Covalent mode.** A warhead carbon 1.6 to 2.2 A from a cysteine sulfur is
+reported as a candidate covalent bond and exempted from the clash rule, but only
+when the mode is switched on and only when the carbon belongs to a recognised
+electrophile. Off by default, because a short sulfur contact in a compound with
+no warhead is a bad pose and forgiving it silently would hide real failures.
+A match is always a candidate, never a confirmation.
+
+**Internal strain reported honestly.** `einternal` and `erotb` were already
+written to the table. The documentation no longer treats them as two measures of
+the same thing: `einternal` is strain relative to a low-energy conformer, while
+`erotb` is a flexibility penalty in the scoring function.
+
+### Fixed
+
+An amide nitrogen carrying explicit hydrogens was treated as a hydrogen-bond
+acceptor, because `GetTotalNumHs` reports zero when the hydrogens are drawn in.
+Prepared docking files always carry explicit hydrogens, so every ligand NH was
+affected.
+
+### Not yet established
+
+None of the measures added here has been shown to predict simulation outcome.
+Eleven runs with a single clear failure cannot support that claim, and anything
+fitted to one failure would be fitted to noise. They are reported per compound
+so the reasons behind a decision stay visible, which is the point of the table.
+
 ## 1.1 - 2026-12-10
 
 This release is mostly a correction. Three claims in 1.0 did not survive
