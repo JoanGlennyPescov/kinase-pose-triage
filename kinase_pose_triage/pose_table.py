@@ -82,7 +82,11 @@ def read_v3000_coordinates(block: str):
 
 
 CLASH_FLOOR = 0.80
-"""Overlap at or below this is never a reason to reject anything.
+"""Van der Waals overlap, in angstrom, at or below which nothing is rejected.
+
+Overlap means r1 + r2 - d: the two Bondi radii minus the interatomic distance.
+Zero is two atoms touching at the sum of their radii, and a positive number is
+how far they interpenetrate. It is not a distance between atoms.
 
 Above it the overlap is not a score either. It is a question, answered by
 kinase_pose_triage.rotamer: backbone, blocked, or escapable. Only the first two
@@ -114,6 +118,7 @@ class PoseRow:
     clash_tier: str | None = None
     clash_detail: str | None = None
     clash_on_hinge_fragment: bool | None = None
+    clash_in_flexible_loop: bool | None = None
     rejected: bool | None = None
     reject_reason: str | None = None
     n_atoms_over_0_6: int | None = None
@@ -284,6 +289,31 @@ def _clash_verdict(profile, pocket, rz, rp, receptor_atom_meta, lz, lp):
     return tier, detail, aname
 
 
+def receptor_atom_names(path):
+    """Heavy-atom [residue number, atom name, residue name] from a Maestro file.
+
+    An .sdfgz carries elements and coordinates only, so the clash tier and the
+    hinge hydrogen bonds cannot be worked out from one. The .maegz of the same
+    run, or any Maestro file of the same prepared receptor, supplies the names.
+    The caller is expected to check the element order matches.
+    """
+    from .read_maestro import split_pose_viewer
+
+    receptor, _rest = split_pose_viewer(Path(path))
+    z, meta = [], []
+    for atom in receptor.atoms:
+        number = int(atom.get("i_m_atomic_number") or 0)
+        if number == 1:
+            continue
+        z.append(number)
+        meta.append([
+            int(atom.get("i_m_residue_number") or 0),
+            str(atom.get("s_m_pdb_atom_name") or "").strip(),
+            str(atom.get("s_m_pdb_residue_name") or "").strip(),
+        ])
+    return np.array(z), meta
+
+
 def _heavy(mol):
     conf = mol.GetConformer()
     idx = [i for i in range(mol.GetNumAtoms())
@@ -351,8 +381,20 @@ def _extra_measures(mol, entries, profiles, profile, pocket, rz, rp,
         on_anchor = f"{symbol}{clash_lig + 1}" in anchors
     out["clash_on_hinge_fragment"] = on_anchor
 
+    # The rotamer scan holds the backbone still. In the glycine-rich loop the
+    # backbone is the part that moves, so a blocked verdict there says only
+    # "no escape if the backbone never moves", which is the wrong assumption in
+    # exactly that place. Flag it and do not reject on it.
+    flexible = False
+    if clash_rec is not None and receptor_atom_meta is not None:
+        flexible = receptor_atom_meta[clash_rec][0] in set(pocket.p_loop)
+    out["clash_in_flexible_loop"] = flexible
+
     if tier == "backbone":
         out.update(rejected=True, reject_reason="clash against backbone")
+    elif tier == "blocked" and flexible:
+        out.update(clash_tier="blocked_flexible", rejected=False,
+                   reject_reason=None)
     elif tier == "blocked":
         out.update(rejected=True,
                    reject_reason="clash against a side chain with no escape")
@@ -396,8 +438,16 @@ def build(path, pocket: PocketResidues, receptor_residues=None, top_n=None,
             pass
         by_compound.setdefault(cid, []).append((score, mol, record))
 
+    # Rank on the docking score first and cut to top_n before measuring
+    # anything. The contact profile, the surface calculation and the rotamer
+    # scan all cost real time, and on a library-sized file almost every
+    # compound would be measured only to be dropped by the sort at the end.
+    ordered = sorted(by_compound.items(), key=lambda kv: min(e[0] for e in kv[1]))
+    if top_n:
+        ordered = ordered[:top_n]
+
     rows = []
-    for cid, entries in by_compound.items():
+    for cid, entries in ordered:
         entries.sort(key=lambda e: e[0])
         profiles = [contact_profile(m, rz, rp, rres, tree, pocket)
                     for _, m, _ in entries]
@@ -451,7 +501,15 @@ def main(argv=None) -> int:
     ap.add_argument("--beta3-lysine", type=int)
     ap.add_argument("--dfg")
     ap.add_argument("--p-loop")
-    ap.add_argument("--residues", required=True)
+    ap.add_argument("--residues", help="one residue number per receptor heavy "
+                                       "atom, whitespace separated")
+    ap.add_argument("--receptor", help="Maestro file of the same prepared "
+                                       "receptor, for residue and atom names. "
+                                       "Without it the clash tier and the hinge "
+                                       "hydrogen bonds cannot be determined.")
+    ap.add_argument("--covalent", action="store_true",
+                    help="treat a warhead carbon near a cysteine sulfur as a "
+                         "candidate bond rather than a clash")
     ap.add_argument("--top", type=int)
     ap.add_argument("-o", "--out", default="-")
     args = ap.parse_args(argv)
@@ -463,8 +521,25 @@ def main(argv=None) -> int:
         dfg=tuple(int(x) for x in args.dfg.split(",")) if args.dfg else (),
         p_loop=tuple(int(x) for x in args.p_loop.split(",")) if args.p_loop else (),
     )
-    residues = [int(x) for x in Path(args.residues).read_text().split()]
-    rows = build(args.posefile, pocket, residues, args.top)
+    meta = None
+    if args.receptor:
+        rz, meta = receptor_atom_names(args.receptor)
+        pose_z, _ = read_v3000_coordinates(
+            _open_text(Path(args.posefile)).split("$$$$")[0])
+        pose_z = pose_z[pose_z != 1]
+        if pose_z.size and not np.array_equal(pose_z, rz):
+            raise SystemExit(
+                f"{args.receptor} does not match the receptor in "
+                f"{args.posefile}: {rz.size} heavy atoms against "
+                f"{pose_z.size}, or a different element order. Residue names "
+                "would be attached to the wrong atoms.")
+        residues = [m[0] for m in meta]
+    elif args.residues:
+        residues = [int(x) for x in Path(args.residues).read_text().split()]
+    else:
+        raise SystemExit("give --receptor, or --residues for numbers alone")
+    rows = build(args.posefile, pocket, residues, args.top,
+                 receptor_atom_meta=meta, covalent_mode=args.covalent)
     out = sys.stdout if args.out == "-" else open(args.out, "w", newline="")
     try:
         write_csv(rows, out)

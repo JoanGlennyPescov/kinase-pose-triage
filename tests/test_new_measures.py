@@ -306,4 +306,7 @@ def test_no_rotation_needed_when_nothing_overlaps():
     tier, detail = rotamer.classify(p.copy(), names, z, 6, lig_z, lig_p,
                                     np.array([6]), np.array([[50.0, 0.0, 0.0]]))
     assert tier == "escapable"
-    assert set(detail.split("[")[1].split("]")[0].split(", ")) == {"0"}
+    if "[" in detail:
+        assert set(detail.split("[")[1].split("]")[0].split(", ")) == {"0"}
+    else:
+        assert "within reach" in detail

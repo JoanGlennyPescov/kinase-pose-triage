@@ -69,7 +69,30 @@ written to the table. The documentation no longer treats them as two measures of
 the same thing: `einternal` is strain relative to a low-energy conformer, while
 `erotb` is a flexibility penalty in the scoring function.
 
+**A flexible-loop flag.** The rotamer scan holds the backbone fixed, which is
+wrong for the glycine-rich loop, where the backbone is what moves. A clash
+there is marked `clash_in_flexible_loop` and reported as `blocked_flexible`,
+which does not reject. This is a statement about where the method's assumption
+fails, not a result: it happens to clear the one compound the 1.1 rule wrongly
+rejected, and that compound played no part in choosing the rule.
+
+**`--receptor` on the command line.** Residue and atom names come from the
+Maestro file of the same prepared receptor, and the element order is checked
+against the pose file before any name is attached. Without it the clash tier
+and the hinge hydrogen bonds cannot be determined, which an end-to-end run made
+plain: unit tests passed while two of the six measures never ran. `--covalent`
+switches on covalent mode.
+
 ### Fixed
+
+`--top` was applied after every measure had been computed for every compound in
+the file, so a library-sized run measured thousands of compounds in order to
+discard them. Ranking and cutting now come first. On a 25,000-record pose file
+asking for the top five, 8m24s became 12s with byte-identical output.
+
+The rotamer scan ran a spatial query per angle. Atoms beyond the reach of the
+rotation cannot be touched by it, so they are cut once before the scan rather
+than looked up inside it.
 
 An amide nitrogen carrying explicit hydrogens was treated as a hydrogen-bond
 acceptor, because `GetTotalNumHs` reports zero when the hydrogens are drawn in.

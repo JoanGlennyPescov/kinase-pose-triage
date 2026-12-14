@@ -136,14 +136,43 @@ def classify(res_atoms, res_names, res_z, hit_local, lig_z, lig_p,
     if not chis:
         return "blocked", f"{name} has no rotatable bond reaching it"
 
+    moved_all = sorted(set().union(*[set(m) for _, _, m in chis]))
+
     # Only the rest of the protein counts as something to bump into. The
     # residue's own fixed atoms are bonded to the moving ones, so including
     # them would score every bond as a clash.
-    fixed_p, fixed_z = other_p, other_z
-    fixed_tree = cKDTree(fixed_p)
-    lig_tree = cKDTree(lig_p)
+    #
+    # Rotating about a chi bond keeps every moving atom on a sphere around the
+    # first chi's origin, so nothing outside that sphere plus a contact
+    # distance can ever be reached. Cutting to those atoms once turns the scan
+    # into arithmetic on a handful of coordinates instead of a tree query per
+    # angle, which is the difference between minutes and seconds per residue.
+    origin = res_atoms[chis[0][0]]
+    reach = float(np.linalg.norm(res_atoms[moved_all] - origin, axis=1).max())
+    horizon = reach + 4.5
 
-    moved_all = sorted(set().union(*[set(m) for _, _, m in chis]))
+    near_lig = np.flatnonzero(
+        np.linalg.norm(np.asarray(lig_p) - origin, axis=1) <= horizon)
+    near_fixed = np.flatnonzero(
+        np.linalg.norm(np.asarray(other_p) - origin, axis=1) <= horizon)
+    lig_p_near = np.asarray(lig_p)[near_lig]
+    lig_z_near = np.asarray(lig_z)[near_lig]
+    fixed_p_near = np.asarray(other_p)[near_fixed]
+    fixed_z_near = np.asarray(other_z)[near_fixed]
+
+    if lig_p_near.size == 0:
+        return "escapable", "nothing of the ligand is within reach"
+
+    moved_radii = np.array([VDW[int(res_z[i])] for i in moved_all])
+    lig_radii = np.array([VDW[int(v)] for v in lig_z_near])
+    fixed_radii = (np.array([VDW[int(v)] for v in fixed_z_near])
+                   if fixed_p_near.size else np.zeros(0))
+    # Polar pairs are hydrogen bonds, not clashes.
+    polar_pair = (np.isin([int(res_z[i]) for i in moved_all], [7, 8])[:, None]
+                  & np.isin(lig_z_near.astype(int), [7, 8])[None, :])
+    lig_sum = moved_radii[:, None] + lig_radii[None, :]
+    fixed_sum = (moved_radii[:, None] + fixed_radii[None, :]
+                 if fixed_radii.size else None)
     kept_before = _polar_partners(res_z, res_names, moved_all, other_z, other_p,
                                   res_atoms)
 
@@ -153,29 +182,16 @@ def classify(res_atoms, res_names, res_z, hit_local, lig_z, lig_p,
         for (u, v, moving), ang in zip(chis, combo):
             axis = pts[v] - pts[u]
             pts[moving] = _rotate(pts[moving], pts[u], axis, ang)
-        moved = moved_all
-        worst_lig = 0.0
-        for i in moved:
-            for q in lig_tree.query_ball_point(pts[i], 4.5):
-                if int(res_z[i]) in (7, 8) and int(lig_z[q]) in (7, 8):
-                    continue
-                o = VDW[int(res_z[i])] + VDW[int(lig_z[q])] - float(
-                    np.linalg.norm(pts[i] - lig_p[q]))
-                worst_lig = max(worst_lig, o)
-        if worst_lig > RELIEVED:
+        moved_pts = pts[moved_all]
+        d = np.linalg.norm(moved_pts[:, None, :] - lig_p_near[None, :, :], axis=2)
+        overlap = np.where(polar_pair, -np.inf, lig_sum - d)
+        if float(overlap.max()) > RELIEVED:
             continue
-        worst_new = 0.0
-        for i in moved:
-            for q in fixed_tree.query_ball_point(pts[i], 4.5):
-                o = VDW[int(res_z[i])] + VDW[int(fixed_z[q])] - float(
-                    np.linalg.norm(pts[i] - fixed_p[q]))
-                worst_new = max(worst_new, o)
-                if worst_new > NEW_CLASH:
-                    break
-            if worst_new > NEW_CLASH:
-                break
-        if worst_new > NEW_CLASH:
-            continue
+        if fixed_sum is not None and fixed_p_near.size:
+            d = np.linalg.norm(
+                moved_pts[:, None, :] - fixed_p_near[None, :, :], axis=2)
+            if float((fixed_sum - d).max()) > NEW_CLASH:
+                continue
         # A move that drops a polar contact the side chain was making is not
         # free, so it does not count as an escape.
         kept_after = _polar_partners(res_z, res_names, moved_all,
