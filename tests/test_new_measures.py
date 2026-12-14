@@ -417,3 +417,29 @@ def test_ligand_polar_contacts_reach_the_preservation_check():
         z, names, [4, 5, 6], np.array([6]), np.array([[60.0, 0.0, 0.0]]), p,
         np.array([8]), np.array([[4.20, -2.00, 0.00]]))
     assert (5, ("lig", 0)) in found
+
+
+def test_borrowed_names_are_taken_by_index_not_by_position():
+    """Names attach by atom index, so where a structure sits cannot matter.
+
+    A receptor read only for names may be anywhere in its box. Moving the whole
+    complex bodily must leave the result untouched.
+    """
+    mol = _mol("CC(=O)N")
+    o = next(a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 8)
+    c = next(n.GetIdx() for n in mol.GetAtomWithIdx(o).GetNeighbors())
+    _align_and_place(mol, c, o, (-1.0, 0.0, 0.0), (2.9, 0.0, 0.0))
+    heavy = [i for i in range(mol.GetNumAtoms())
+             if mol.GetAtomWithIdx(i).GetAtomicNum() != 1]
+    conf = mol.GetConformer()
+    lig_z = np.array([mol.GetAtomWithIdx(i).GetAtomicNum() for i in heavy])
+    lig_p = np.array([[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y,
+                       conf.GetAtomPosition(i).z] for i in heavy])
+    rz, rp, meta = _hinge_receptor()
+
+    here = hbond.hinge_hbonds(mol, lig_z, lig_p, rz, rp, meta, {839})
+    shift = np.array([500.0, -300.0, 120.0])
+    moved = hbond.hinge_hbonds(mol, lig_z, lig_p + shift, rz, rp + shift,
+                               meta, {839})
+    assert here, "the bond should be found in the first place"
+    assert [str(b) for b in here] == [str(b) for b in moved]

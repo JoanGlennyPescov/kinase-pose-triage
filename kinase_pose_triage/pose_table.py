@@ -553,14 +553,25 @@ def main(argv=None) -> int:
             _open_text(Path(args.posefile)).split("$$$$")[0])
         pose_p = all_p[all_z != 1]
         rec_p = receptor_coordinates(args.receptor)
-        moved = (float(np.abs(rec_p - pose_p).max())
-                 if rec_p.shape == pose_p.shape else None)
-        if moved is not None and moved > 0.001:
-            print(f"note: {Path(args.receptor).name} is a different "
-                  f"conformation of the same prepared receptor, up to "
-                  f"{moved:.2f} A from the one in the pose file. Residue and "
-                  "atom names still apply; coordinates come from the pose "
-                  "file.", file=sys.stderr)
+        if rec_p.shape == pose_p.shape:
+            # Report the conformational difference, not where each copy sits
+            # in its box. A raw coordinate comparison is dominated by
+            # placement: two identical structures written from different runs
+            # can be tens of angstrom apart and still be the same shape.
+            a = rec_p - rec_p.mean(0)
+            b = pose_p - pose_p.mean(0)
+            u, _s, vt = np.linalg.svd(a.T @ b)
+            flip = np.sign(np.linalg.det(vt.T @ u.T))
+            rotation = vt.T @ np.diag([1.0, 1.0, flip]) @ u.T
+            rmsd = float(np.sqrt((((a @ rotation.T) - b) ** 2).sum(1).mean()))
+            if rmsd > 0.1:
+                print(f"note: {Path(args.receptor).name} is a different "
+                      f"conformation of the same prepared receptor, {rmsd:.2f} "
+                      "A RMSD after superposition. It is read for residue and "
+                      "atom names only, which are taken by atom index; every "
+                      "coordinate used comes from the pose file, so the two "
+                      "are never mixed and no alignment is needed.",
+                      file=sys.stderr)
         residues = [m[0] for m in meta]
     elif args.residues:
         residues = [int(x) for x in Path(args.residues).read_text().split()]

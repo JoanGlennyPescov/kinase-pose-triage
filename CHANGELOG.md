@@ -89,6 +89,20 @@ receptor is legitimate and the tool allows it, but it now says so rather than
 passing silently, since a genuinely different protein that happened to match
 would otherwise go unmentioned.
 
+The difference it reports is RMSD after superposition, not a raw coordinate
+comparison. Two copies of one structure written by different runs can sit tens
+of angstrom apart in their boxes while being the same shape, so a raw
+comparison measures placement and says nothing about conformation. On a frame
+40 receptor read against an 8H cluster 1 pose file, the raw figure is 63.6 A
+and the conformational difference is 4.3 A.
+
+No alignment is needed for correctness, because the two files' coordinates are
+never mixed: contacts are measured between the pose file's ligand and the pose
+file's own receptor record, and the Maestro file supplies names by atom index
+only. Checked rather than assumed: names borrowed across those two frames give
+backbone geometry of 1.466 A for N-CA, 1.541 for CA-C and 1.231 for C-O across
+all 285 residues, with no atom whose element contradicts its name.
+
 ### Fixed
 
 Three chemistry errors, each found by reading the code rather than by a failing
