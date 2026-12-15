@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kinase-pose-triage"
-version = "1.2.0"
+version = "1.3.0"
 description = "Geometric triage for kinase docking poses: flags physically implausible poses and reports what each compound contacts in the pocket"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,7 +28,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
-    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific::Engineering :: Chemistry",
 ]
 dependencies = [
     "numpy>=1.24",
