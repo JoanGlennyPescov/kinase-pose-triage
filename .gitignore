@@ -1,13 +1,47 @@
 __pycache__/
 *.pyc
-*.mae
-*.maegz
-*.sdf
-*.pdb
-results/
 .venv/
 
-# build artifacts
+# Build artifacts
 dist/
 build/
 *.egg-info/
+
+# Secrets. There are none in this project, and this keeps it that way.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.netrc
+
+# Structure and docking files. The validation set for this tool is
+# unpublished, so nothing of that kind belongs in the repository. The
+# patterns cover the compressed spellings as well: *.sdf does not match
+# a file called *.sdfgz, which is the form Glide actually writes.
+*.mae
+*.maegz
+*.mae.gz
+*.sdf
+*.sdfgz
+*.sdf.gz
+*.pdb
+*.pdb.gz
+*.cif
+*.cif.gz
+*.cms
+*.dms
+*.trj/
+*.xtc
+*.dcd
+
+# Result tables, which carry compound identifiers and scores.
+results/
+*.csv
+*.tsv
+*.xlsx
+
+# The two public benchmark tables are kept. Both are derived from
+# published PDB entries and contain nothing unpublished.
+!benchmark/crystal_reference.csv
+!benchmark/structures.csv
