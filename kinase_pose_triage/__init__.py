@@ -20,7 +20,7 @@ benchmark/crystal_reference.csv and wired into the test suite. See the README
 for what is validated, what failed, and which evidence is reproducible here.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = [
     "__version__",
