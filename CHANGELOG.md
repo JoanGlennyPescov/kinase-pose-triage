@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2 - 2026-12-14
+## 1.3 - 2026-12-15
 
 The overlap measurement stops being a score and becomes a floor, and five other
 measures are added alongside it. The change is forced by evidence: overlap at
@@ -145,6 +145,12 @@ None of the measures added here has been shown to predict simulation outcome.
 Eleven runs with a single clear failure cannot support that claim, and anything
 fitted to one failure would be fitted to noise. They are reported per compound
 so the reasons behind a decision stay visible, which is the point of the table.
+
+## 1.2 - 2026-12-11
+
+Local Gradio interface with automatic KLIFS mapping of hinge, gatekeeper,
+β3-lysine, P-loop and DFG positions. Accepts Glide pose-viewer .maegz files.
+Everything runs on the local machine.
 
 ## 1.1 - 2026-12-10
 
